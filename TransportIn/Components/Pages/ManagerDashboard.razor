@@ -6,6 +6,7 @@
 @inject TransportIn.Services.EmployeeService EmployeeService
 @implements IDisposable
 @inject NavigationManager Navigation
+@inject TransportIn.Services.NotificationService NotificationService
 
 @using System.Text.RegularExpressions
 
@@ -384,32 +385,20 @@
                             else
                             {
                                 <div class="row g-3">
-                                    <div class="col-md-6">
-                                        <div class="form-section-title"><i class="bi bi-shield-exclamation"></i> Для адміністратора</div>
-                                        <div class="inbox-list" style="max-height:300px">
-                                            @foreach (var m in messages.Where(x => x.Category == "admin"))
-                                            {
-                                                <div class="msg-row @(m.IsRead ? "" : "unread")" @onclick="() => OpenMessage(m)">
-                                                    <div class="msg-sender">@m.SenderName</div>
-                                                    <div class="msg-preview">@m.Subject</div>
-                                                    <div class="msg-meta">
-                                                        <span class="msg-cat admin">Адміну</span>
-                                                        <span>@m.Time</span>
-                                                    </div>
-                                                </div>
-                                            }
+                                    <div class="col-12">
+                                        <div class="form-section-title">
+                                            <i class="bi bi-person-badge"></i> Повідомлення менеджеру
                                         </div>
-                                    </div>
-                                    <div class="col-md-6">
-                                        <div class="form-section-title"><i class="bi bi-person-badge"></i> Для менеджера</div>
+
                                         <div class="inbox-list" style="max-height:300px">
                                             @foreach (var m in messages.Where(x => x.Category == "manager"))
                                             {
-                                                <div class="msg-row @(m.IsRead ? "" : "unread")" @onclick="() => OpenMessage(m)">
+                                                <div class="msg-row @(m.IsRead ? "" : "unread")"
+                                                     @onclick="() => OpenMessage(m)">
                                                     <div class="msg-sender">@m.SenderName</div>
                                                     <div class="msg-preview">@m.Subject</div>
                                                     <div class="msg-meta">
-                                                        <span class="msg-cat manager">Менеджеру</span>
+                                                        <span class="msg-cat manager">Від водія</span>
                                                         <span>@m.Time</span>
                                                     </div>
                                                 </div>
@@ -490,6 +479,31 @@
 
 
     private List<string> allDrivers = new();
+    private List<TransportIn.Data.Entities.Notification> notifications = new();
+
+    private async Task LoadNotifications()
+    {
+        var userId = AuthService.CurrentUser?.Id;
+
+        if (userId == null)
+            return;
+
+        var dbNotifications =
+            await NotificationService.GetForUserAsync(userId.Value);
+
+        messages = dbNotifications.Select(n => new MessageVM
+        {
+            Id = n.Id,
+            SenderName = n.Message.Split('\n').FirstOrDefault() ?? "Водій",
+            Subject = n.Title,
+            Body = n.Message,
+            Category = n.NotificationType == "DriverReport_Admin"
+                ? "admin"
+                : "manager",
+            Time = n.CreatedAt.ToLocalTime().ToString("HH:mm"),
+            IsRead = n.IsRead
+        }).ToList();
+    }
 
     private void LoadOrders()
     {
@@ -569,7 +583,7 @@
     private static readonly Regex RxPhone = new(@"^0\d{9}$");
     private static readonly Regex RxEmail = new(@"^[^@\s]+@[^@\s]+\.[^@\s]+$");
 
-    protected override void OnInitialized()
+    protected override async Task OnInitializedAsync()
     {
         if (AuthService.CurrentUser?.Role != TransportIn.Models.UserRole.Manager)
         {
@@ -583,12 +597,7 @@
 
         LoadOrders();
 
-        messages = new()
-        {
-            new() { Id = 1, SenderName = "Коваленко І. П.", Subject = "ДТП на Оболонському проспекті", Body = "Стався дрібний ДТП, рух ускладнено.", Category = "admin", Time = "14:32", IsRead = false },
-            new() { Id = 2, SenderName = "Бондар В. М.", Subject = "Клієнт не виходить на зв'язок", Body = "На пункті доставки №2 вже 40 хв, телефон отримувача недоступний.", Category = "manager", Time = "15:10", IsRead = false },
-            new() { Id = 3, SenderName = "Шевченко О. О.", Subject = "Технічна несправність", Body = "Загорівся індикатор тиску масла.", Category = "admin", Time = "11:45", IsRead = true },
-        };
+        await LoadNotifications();
     }
 
     private void OnChanged() => InvokeAsync(() =>

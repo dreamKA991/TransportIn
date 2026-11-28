@@ -6,6 +6,7 @@
 @inject TransportIn.Services.OrderService OrderService
 @implements IDisposable
 @inject NavigationManager Navigation
+@inject TransportIn.Services.NotificationService NotificationService
 
 <div class="admin-layout">
     <aside class="admin-sidebar">
@@ -283,6 +284,12 @@
                                 <button class="btn-modern w-100" style="background:var(--danger-red);color:white;height:44px" @onclick="SendProblemReport">
                                     <i class="bi bi-send"></i> Надіслати диспетчеру
                                 </button>
+                                @if (!string.IsNullOrEmpty(problemSendError))
+                                {
+                                    <div class="alert alert-danger">
+                                        @problemSendError
+                                    </div>
+                                }
                             </div>
                         </div>
                     </div>
@@ -340,6 +347,11 @@
         OrderService.OnChange += OnOrderChanged;
         CheckThreatBlock();
         LoadCurrentOrder();
+        Console.WriteLine("===== DRIVER DEBUG =====");
+        Console.WriteLine($"Username: {AuthService.CurrentUser?.Username}");
+        Console.WriteLine($"EmployeeId: {AuthService.CurrentUser?.EmployeeId}");
+        Console.WriteLine($"Role: {AuthService.CurrentUser?.Role}");
+        Console.WriteLine("========================");
     }
 
     private void OnEmergencyChanged()
@@ -498,18 +510,40 @@
         StateHasChanged();
     }
 
-    private void SendProblemReport()
+    private string problemSendError = "";
+
+    private async Task SendProblemReport()
     {
         problemErrors.Clear();
-        if (string.IsNullOrWhiteSpace(problemSubject)) problemErrors["Subject"] = "Обов'язкове поле";
-        if (string.IsNullOrWhiteSpace(problemBody) || problemBody.Length < 10) problemErrors["Body"] = "Мінімум 10 символів";
+        problemSendError = "";
+        problemSent = false;
 
-        if (problemErrors.Count > 0) { StateHasChanged(); return; }
+        if (string.IsNullOrWhiteSpace(problemSubject))
+            problemErrors["Subject"] = "Обов'язкове поле";
 
-        problemSent = true;
-        problemSubject = "";
-        problemBody = "";
-        StateHasChanged();
+        if (string.IsNullOrWhiteSpace(problemBody) || problemBody.Length < 10)
+            problemErrors["Body"] = "Мінімум 10 символів";
+
+        if (problemErrors.Count > 0)
+            return;
+
+        try
+        {
+            await NotificationService.SendDriverReportAsync(
+                AuthService.CurrentUser?.EmployeeId,
+                problemCategory,
+                problemSubject.Trim(),
+                problemBody.Trim()
+            );
+
+            problemSent = true;
+            problemSubject = "";
+            problemBody = "";
+        }
+        catch (Exception ex)
+        {
+            problemSendError = $"Не вдалося надіслати повідомлення: {ex.Message}";
+        }
     }
 
     private string ProblemErr(string k) => problemErrors.ContainsKey(k) ? "is-invalid" : "";

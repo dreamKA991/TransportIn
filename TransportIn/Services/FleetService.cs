@@ -26,6 +26,7 @@ namespace TransportIn.Services
 
             return context.Vehicles
                 .AsNoTracking()
+                .Where(v => v.Status != "Неактивний")
                 .Select(v => new Vehicle
                 {
                     Id = v.Id,
@@ -96,19 +97,46 @@ namespace TransportIn.Services
             NotifyStateChanged();
         }
 
+        public void UpdateVehicle(Vehicle vehicle)
+        {
+            using var context = _contextFactory.CreateDbContext();
+
+            var dbVehicle = context.Vehicles
+                .FirstOrDefault(v => v.Id == vehicle.Id);
+
+            if (dbVehicle == null)
+                throw new InvalidOperationException("Автомобіль не знайдено.");
+
+            dbVehicle.BrandModel = vehicle.BrandModel;
+            dbVehicle.LicensePlate = vehicle.LicensePlate;
+            dbVehicle.VinCode = vehicle.VinCode;
+            dbVehicle.BodyType = vehicle.BodyType;
+            dbVehicle.CapacityTons = vehicle.CapacityTons;
+            dbVehicle.VolumeM3 = vehicle.VolumeM3;
+            dbVehicle.HasRefrigerator = vehicle.HasRefrigerator;
+            dbVehicle.AssignedDriver = vehicle.AssignedDriver;
+
+            context.SaveChanges();
+
+            NotifyStateChanged();
+        }
+
         public void DeleteVehicle(int id)
         {
             using var context = _contextFactory.CreateDbContext();
 
-            var vehicle = context.Vehicles.FirstOrDefault(v => v.Id == id);
+            var vehicle = context.Vehicles
+                .FirstOrDefault(v => v.Id == id);
 
-            if (vehicle != null)
-            {
-                context.Vehicles.Remove(vehicle);
-                context.SaveChanges();
+            if (vehicle == null)
+                throw new Exception("Автомобіль не знайдено.");
 
-                NotifyStateChanged();
-            }
+            // Не удаляем физически, чтобы сохранить историю заказов
+            vehicle.Status = "Неактивний";
+
+            context.SaveChanges();
+
+            NotifyStateChanged();
         }
 
         private void NotifyStateChanged()

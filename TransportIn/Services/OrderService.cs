@@ -45,6 +45,22 @@ namespace TransportIn.Services
         public string Status { get; set; } = "";
     }
 
+    public class DriverOrderInfo
+    {
+        public int Id { get; set; }
+
+        public string CustomerCompany { get; set; } = "";
+        public string CustomerName { get; set; } = "";
+        public string CustomerPhone { get; set; } = "";
+
+        public string CargoName { get; set; } = "";
+        public double WeightTons { get; set; }
+        public double VolumeM3 { get; set; }
+        public bool RequiresRefrigerator { get; set; }
+
+        public string AssignedVehiclePlate { get; set; } = "";
+        public string Status { get; set; } = "";
+    }
     public partial class OrderService
     {
         private readonly IDbContextFactory<AppDbContext> _contextFactory;

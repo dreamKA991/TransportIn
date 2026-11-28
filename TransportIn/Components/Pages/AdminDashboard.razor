@@ -1,6 +1,9 @@
 ﻿@page "/admin-dashboard"
 @layout TransportIn.Components.Layout.AdminLayout
 @rendermode InteractiveServer
+@using TransportIn.Data.Entities
+@inject TransportIn.Services.RoadEventService RoadEventService
+@inject TransportIn.Services.NotificationService NotificationService
 
 @using System.Text.RegularExpressions
 
@@ -92,49 +95,74 @@
 
             <!-- ===== ДОРОЖНІ ПОДІЇ ===== -->
             <div class="road-events-panel">
-                <div class="panel-title"><i class="bi bi-cone-striped"></i> Дорожні події (тестові)</div>
+                <div class="panel-title">
+                    <i class="bi bi-cone-striped"></i> Дорожні події (тестові)
+                </div>
+
                 <div class="row g-2 align-items-end mb-2">
                     <div class="col-md-3">
-                        <select class="dark-input w-100" @bind="newRoadEvent.Type">
+                        <select class="dark-input w-100" @bind="newRoadEvent.EventType">
                             <option value="ДТП">ДТП</option>
                             <option value="Ремонт дороги">Ремонт дороги</option>
                             <option value="Перекриття вулиці">Перекриття вулиці</option>
-                            <option value="Обвал">Обвал дороги</option>
+                            <option value="Обвал">Обвал</option>
                             <option value="Затор">Затор</option>
                         </select>
                     </div>
+
                     <div class="col-md-6">
-                        <input class="dark-input w-100 @(roadEventError ? "is-invalid" : "")" @bind="newRoadEvent.Location" @bind:event="oninput" @onkeydown="OnRoadEventKey" placeholder="Місце (напр. вул. Хрещатик, 1)" />
+                        <input class="dark-input w-100 @(roadEventError ? "is-invalid" : "")"
+                               @bind="newRoadEvent.Address"
+                               @bind:event="oninput"
+                               @onkeydown="OnRoadEventKey"
+                               placeholder="Місце події" />
+
                         @if (roadEventError)
                         {
                             <div class="invalid-feedback-modern">⚠ Вкажіть місце події</div>
                         }
                     </div>
+
                     <div class="col-md-3">
-                        <button class="btn-modern btn-add w-100" @onclick="AddRoadEvent"><i class="bi bi-plus-lg"></i> Додати подію</button>
+                        <button type="button"
+                                class="btn-modern btn-add w-100"
+                                @onclick="async () => await AddRoadEvent()">
+                            <i class="bi bi-plus-lg"></i> Додати подію
+                        </button>
                     </div>
                 </div>
 
                 @if (roadEvents.Count == 0)
                 {
                     <div style="color:var(--text-secondary);font-size:.82rem;padding:.5rem 0">
-                        <i class="bi bi-info-circle me-1"></i> Наразі активних дорожніх подій немає.
+                        <i class="bi bi-info-circle me-1"></i>
+                        Наразі дорожніх подій немає.
                     </div>
                 }
                 else
                 {
-                    @foreach (var ev in roadEvents.ToList())
+                    @foreach (var ev in roadEvents)
                     {
                         <div class="road-event-row">
                             <div>
-                                <span class="type-tag">@ev.Type</span>
-                                <span>@ev.Location</span>
-                                <span style="color:var(--text-secondary);font-size:.75rem;margin-left:.5rem">· @ev.Time</span>
+                                <span class="type-tag">@ev.EventType</span>
+                                <span>@ev.Address</span>
+                                <span style="color:var(--text-secondary);font-size:.75rem;margin-left:.5rem">
+                                    · @ev.StartedAt.ToString("dd.MM.yyyy HH:mm")
+                                </span>
                             </div>
-                            <button class="btn-icon danger" title="Видалити подію" @onclick="() => roadEvents.Remove(ev)"><i class="bi bi-x-lg"></i></button>
+
+                            <button class="btn-icon danger"
+                                    title="Видалити подію"
+                                    @onclick="() => DeleteRoadEvent(ev.Id)">
+                                <i class="bi bi-x-lg"></i>
+                            </button>
                         </div>
                     }
-                    <button class="btn-action mt-2" @onclick="() => roadEvents.Clear()"><i class="bi bi-trash"></i> Очистити всі</button>
+
+                    <button class="btn-action mt-2" @onclick="ClearRoadEvents">
+                        <i class="bi bi-trash"></i> Очистити всі
+                    </button>
                 }
             </div>
 
@@ -480,6 +508,41 @@
                 </div>
             </div>
 
+            <!--Повідомлення-->
+            <div class="modern-card">
+                <div class="card-header-custom">
+                    <h5>Повідомлення від водіїв</h5>
+                    <span>@notifications.Count</span>
+                </div>
+
+                <div class="card-body-custom">
+                    @if (notifications.Count == 0)
+                    {
+                        <p>Нових повідомлень немає.</p>
+                    }
+                    else
+                    {
+                        @foreach (var notification in notifications)
+                        {
+                            <div class="notification-item">
+                                <h6>@notification.Title</h6>
+
+                                <p>@notification.Message</p>
+
+                                <small>
+                                    @notification.CreatedAt.ToLocalTime().ToString("dd.MM.yyyy HH:mm")
+                                </small>
+
+                                @if (!notification.IsRead)
+                                {
+                                    <span class="badge bg-warning">Нове</span>
+                                }
+                            </div>
+                        }
+                    }
+                </div>
+            </div>
+
             <!-- ============ ЕКСПЕРТНІ ПРАВИЛА ============ -->
             <div class="modern-card">
                 <div class="card-header-custom">
@@ -567,10 +630,32 @@
     private string deleteTargetName = "";
     private Action? deleteAction;
 
+    private List<TransportIn.Data.Entities.Notification> notifications = new();
+
+    private async Task LoadNotifications()
+    {
+        var userId = AuthService.CurrentUser?.Id;
+
+        if (userId == null)
+            return;
+
+        notifications = await NotificationService.GetForUserAsync(userId.Value);
+    }
+
     // ===== ДОРОЖНІ ПОДІЇ =====
-    private class RoadEventVM { public string Type = "ДТП"; public string Location = ""; public string Time = DateTime.Now.ToString("HH:mm"); }
-    private List<RoadEventVM> roadEvents = new();
-    private RoadEventVM newRoadEvent = new();
+    private List<RoadEvent> roadEvents = new();
+
+    private RoadEvent newRoadEvent = new()
+    {
+        EventType = "ДТП",
+        Title = "",
+        Description = "",
+        Address = "",
+        Severity = "Середня",
+        StartedAt = DateTime.UtcNow,
+        IsActive = true
+    };
+
     private bool roadEventError;
 
     private class VehicleForm
@@ -645,9 +730,11 @@
     private static readonly string[] VehTabOrder = { "main", "dims", "docs" };
     private static readonly string[] EmpTabOrder = { "main", "passport", "labor", "medical", "military" };
 
-    protected override void OnInitialized()
+    protected override async Task OnInitializedAsync()
     {
+        await LoadNotifications();
         var userRole = AuthService.CurrentUser?.Role;
+
         if (userRole != TransportIn.Models.UserRole.Admin)
         {
             Navigation.NavigateTo(GetRedirectPath(userRole));
@@ -658,7 +745,10 @@
         FleetService.OnChange += OnStateChanged;
         ExpertRulesService.OnChange += OnStateChanged;
         EmployeeService.OnChange += OnStateChanged;
+
+        await LoadRoadEvents();
     }
+
     private void OnStateChanged() => InvokeAsync(StateHasChanged);
 
     // ===== НАВІГАЦІЯ =====
@@ -740,20 +830,109 @@
     }
     private void DeleteEmployee(int id)
     {
-        EmployeeService.DeleteEmployee(id);
-        if (editingEmployeeId == id) CancelEmployeeEdit();
+        try
+        {
+            EmployeeService.DeleteEmployee(id);
+
+            if (editingEmployeeId == id)
+                CancelEmployeeEdit();
+
+            SetFlash("Працівника успішно видалено.");
+        }
+        catch (Exception ex)
+        {
+            SetFlash(ex.Message, true);
+        }
     }
 
     // ===== ДОРОЖНІ ПОДІЇ =====
-    private void OnRoadEventKey(KeyboardEventArgs e) { if (e.Key == "Enter") AddRoadEvent(); }
-    private void AddRoadEvent()
+
+    private async Task LoadRoadEvents()
     {
-        if (string.IsNullOrWhiteSpace(newRoadEvent.Location)) { roadEventError = true; return; }
-        roadEventError = false;
-        roadEvents.Insert(0, new RoadEventVM { Type = newRoadEvent.Type, Location = newRoadEvent.Location.Trim(), Time = DateTime.Now.ToString("HH:mm") });
-        newRoadEvent = new RoadEventVM();
+        roadEvents = await RoadEventService.GetAllAsync();
     }
 
+    private async Task OnRoadEventKey(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter")
+            await AddRoadEvent();
+    }
+
+    private async Task AddRoadEvent()
+    {
+        SetFlash("Натиснуто кнопку додавання.");
+
+        try
+        {
+            if (string.IsNullOrWhiteSpace(newRoadEvent.Address))
+            {
+                roadEventError = true;
+                SetFlash("Введіть місце події.", true);
+                return;
+            }
+
+            roadEventError = false;
+
+            newRoadEvent.Title = newRoadEvent.EventType;
+            newRoadEvent.Description = "Тестова дорожня подія";
+            newRoadEvent.Severity = "Середня";
+            newRoadEvent.StartedAt = DateTime.UtcNow;
+            newRoadEvent.IsActive = true;
+
+            await RoadEventService.AddAsync(newRoadEvent);
+
+            roadEvents = await RoadEventService.GetAllAsync();
+
+            newRoadEvent = new RoadEvent
+            {
+                EventType = "ДТП",
+                Title = "",
+                Description = "",
+                Address = "",
+                Severity = "Середня",
+                StartedAt = DateTime.UtcNow,
+                IsActive = true
+            };
+
+            SetFlash("Подію успішно додано до бази даних!");
+        }
+        catch (Exception ex)
+        {
+            SetFlash("Помилка: " + ex.ToString(), true);
+        }
+    }
+
+    private async Task DeleteRoadEvent(int id)
+    {
+        try
+        {
+            await RoadEventService.DeleteAsync(id);
+            await LoadRoadEvents();
+            SetFlash("Дорожню подію видалено.");
+        }
+        catch (Exception ex)
+        {
+            SetFlash("Помилка видалення: " + ex.Message, true);
+        }
+    }
+
+    private async Task ClearRoadEvents()
+    {
+        try
+        {
+            foreach (var ev in roadEvents.ToList())
+            {
+                await RoadEventService.DeleteAsync(ev.Id);
+            }
+
+            await LoadRoadEvents();
+            SetFlash("Усі дорожні події видалено.");
+        }
+        catch (Exception ex)
+        {
+            SetFlash("Помилка очищення: " + ex.Message, true);
+        }
+    }
     // ===== ВАЛІДАЦІЯ: хелпери для розмітки =====
     private string VehErr(string k) => vehErrors.ContainsKey(k) ? "is-invalid" : "";
     private string EmpErr(string k) => empErrors.ContainsKey(k) ? "is-invalid" : "";
@@ -826,17 +1005,22 @@
         {
             if (editingVehicleId != null)
             {
-                var v = FleetService.GetAllVehicles().FirstOrDefault(x => x.Id == editingVehicleId);
-                if (v == null) { SetFlash("ТЗ більше не існує.", true); CancelVehicleEdit(); return; }
-                v.BrandModel = newVehicle.BrandModel.Trim();
-                v.LicensePlate = formattedPlate;
-                v.VinCode = vin;
-                v.BodyType = newVehicle.BodyType;
-                v.CapacityTons = newVehicle.CapacityTons;
-                v.VolumeM3 = newVehicle.VolumeM3;
-                v.HasRefrigerator = hasFridge;
-                v.AssignedDriver = newVehicle.AssignedDriver ?? "";
-                SetFlash($"ТЗ {formattedPlate} оновлено.");
+                var vehicle = new TransportIn.Models.Vehicle
+                {
+                    Id = editingVehicleId.Value,
+                    BrandModel = newVehicle.BrandModel.Trim(),
+                    LicensePlate = formattedPlate,
+                    VinCode = vin,
+                    BodyType = newVehicle.BodyType,
+                    CapacityTons = newVehicle.CapacityTons,
+                    VolumeM3 = newVehicle.VolumeM3,
+                    HasRefrigerator = hasFridge,
+                    AssignedDriver = newVehicle.AssignedDriver ?? ""
+                };
+
+                FleetService.UpdateVehicle(vehicle);
+
+                SetFlash($"ТЗ {formattedPlate} успішно оновлено.");
             }
             else
             {
@@ -943,14 +1127,16 @@
         {
             if (editingEmployeeId != null)
             {
-                var e = EmployeeService.GetAllEmployees().FirstOrDefault(x => x.Id == editingEmployeeId);
-                if (e == null) { SetFlash("Працівника більше не існує.", true); CancelEmployeeEdit(); return; }
-                e.FullName = fullName;
-                e.Role = newEmp.Role;
-                e.Phone = phone;
-                e.LicenseCategory = newEmp.LicenseCategory?.Trim() ?? "";
-                e.MedicalCertExpiry = newEmp.MedExpiry.Trim();
-                SetFlash($"Дані «{fullName}» оновлено.");
+                EmployeeService.UpdateEmployee(
+                    editingEmployeeId.Value,
+                    fullName,
+                    newEmp.Role,
+                    phone,
+                    newEmp.LicenseCategory?.Trim() ?? "",
+                    newEmp.MedExpiry.Trim()
+                );
+
+                SetFlash($"Дані «{fullName}» успішно оновлено.");
             }
             else
             {
@@ -1002,9 +1188,26 @@
 
     private void ToggleBlock(TransportIn.Services.Employee e)
     {
-        if (IsSelf(e)) return;
-        e.IsActive = !e.IsActive;
-        SetFlash(e.IsActive ? $"«{e.FullName}» розблоковано." : $"«{e.FullName}» заблоковано.");
+        if (IsSelf(e))
+            return;
+
+        try
+        {
+            if (e.IsActive)
+            {
+                EmployeeService.DeleteEmployee(e.Id);
+                SetFlash($"«{e.FullName}» заблоковано.");
+            }
+            else
+            {
+                EmployeeService.ActivateEmployee(e.Id);
+                SetFlash($"«{e.FullName}» розблоковано.");
+            }
+        }
+        catch (Exception ex)
+        {
+            SetFlash("Помилка зміни статусу: " + ex.Message, true);
+        }
     }
 
     private string GetDocStatus(string? dateStr)
