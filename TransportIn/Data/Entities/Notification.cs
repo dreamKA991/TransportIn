@@ -22,4 +22,7 @@ public partial class Notification
     public DateTime? ReadAt { get; set; }
 
     public virtual Employee? Employee { get; set; }
+    public int? UserId { get; set; }
+
+    public virtual User? User { get; set; }
 }

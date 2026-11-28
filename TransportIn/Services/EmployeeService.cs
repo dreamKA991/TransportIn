@@ -43,10 +43,11 @@ namespace TransportIn.Services
         {
             using var db = _contextFactory.CreateDbContext();
 
-            return db.Employees
-                .AsNoTracking()
-                .OrderBy(e => e.Id)
-                .Select(e => new Employee
+                    return db.Employees
+              .AsNoTracking()
+              .Where(e => e.IsActive)
+              .OrderBy(e => e.Id)
+                  .Select(e => new Employee
                 {
                     Id = e.Id,
                     FullName = e.FullName,
@@ -125,22 +126,146 @@ namespace TransportIn.Services
             NotifyStateChanged();
         }
 
-        // Деактивация сотрудника
+        public void UpdateEmployee(
+    int id,
+    string fullName,
+    string roleName,
+    string phone,
+    string licenseCategory,
+    string medicalCertExpiry,
+    string login = "",
+    string password = "")
+        {
+            using var db = _contextFactory.CreateDbContext();
+            using var transaction = db.Database.BeginTransaction();
+
+            var employee = db.Employees.FirstOrDefault(e => e.Id == id);
+
+            if (employee == null)
+                throw new InvalidOperationException("Працівника не знайдено.");
+
+            var role = db.Roles.FirstOrDefault(r => r.Name == roleName.Trim());
+
+            if (role == null)
+                throw new InvalidOperationException("Вказану роль не знайдено.");
+
+            employee.FullName = fullName.Trim();
+            employee.Role = role.Name;
+            employee.RoleId = role.Id;
+            employee.Phone = phone.Trim();
+            employee.LicenseCategory = licenseCategory.Trim();
+            employee.MedicalCertExpiry = medicalCertExpiry.Trim();
+
+            var user = db.Users.FirstOrDefault(u => u.EmployeeId == id);
+
+            if (user != null)
+            {
+                var newLogin = login.Trim();
+
+                if (!string.IsNullOrWhiteSpace(newLogin))
+                {
+                    bool loginExists = db.Users.Any(u =>
+                        u.Username == newLogin && u.EmployeeId != id);
+
+                    if (loginExists)
+                        throw new InvalidOperationException(
+                            $"Логін '{newLogin}' вже використовується.");
+
+                    user.Username = newLogin;
+                }
+
+                user.FullName = fullName.Trim();
+                user.Phone = phone.Trim();
+                user.Role = role.Id;
+
+                // Пароль змінюємо лише якщо введений новий
+                if (!string.IsNullOrWhiteSpace(password))
+                {
+                    if (password.Length < 6)
+                        throw new InvalidOperationException(
+                            "Пароль повинен містити мінімум 6 символів.");
+
+                    user.PasswordHash = PasswordHasher.Hash(password);
+                }
+            }
+
+            db.SaveChanges();
+            transaction.Commit();
+
+            NotifyStateChanged();
+        }
+        public void DeleteUserAccount(int employeeId)
+        {
+            using var db = _contextFactory.CreateDbContext();
+
+            var user = db.Users.FirstOrDefault(u => u.EmployeeId == employeeId);
+
+            if (user == null)
+                return;
+
+            db.Users.Remove(user);
+            db.SaveChanges();
+
+            NotifyStateChanged();
+        }
+
         public void DeleteEmployee(int id)
         {
             using var db = _contextFactory.CreateDbContext();
 
-            var employee = db.Employees
-                .FirstOrDefault(e => e.Id == id);
+            using var transaction = db.Database.BeginTransaction();
+
+            var employee = db.Employees.FirstOrDefault(e => e.Id == id);
 
             if (employee == null)
                 return;
 
-            employee.IsActive = false;
+            // Удаляем аккаунт для входа
+            var user = db.Users.FirstOrDefault(u => u.EmployeeId == id);
 
-            db.SaveChanges();
+            if (user != null)
+            {
+                db.Users.Remove(user);
+            }
 
-            NotifyStateChanged();
+            // Физически удаляем сотрудника
+            db.Employees.Remove(employee);
+
+            try
+            {
+                db.SaveChanges();
+                transaction.Commit();
+
+                NotifyStateChanged();
+            }
+            catch (DbUpdateException)
+            {
+                transaction.Rollback();
+
+                // Если сотрудник связан с заказами, маршрутами или отчётами,
+                // сохраняем его в БД, но блокируем.
+                using var db2 = _contextFactory.CreateDbContext();
+
+                var employee2 = db2.Employees.FirstOrDefault(e => e.Id == id);
+
+                if (employee2 != null)
+                {
+                    var user2 = db2.Users.FirstOrDefault(u => u.EmployeeId == id);
+
+                    if (user2 != null)
+                        db2.Users.Remove(user2);
+
+                    employee2.IsActive = false;
+
+                    db2.SaveChanges();
+                }
+
+                NotifyStateChanged();
+
+                throw new InvalidOperationException(
+                    "Працівника неможливо фізично видалити, оскільки він пов'язаний з історичними даними. Обліковий запис видалено, працівника заблоковано."
+                );
+            }
         }
 
         // Повторная активация сотрудника
@@ -168,9 +293,10 @@ namespace TransportIn.Services
                 await _contextFactory.CreateDbContextAsync();
 
             return await db.Employees
-                .AsNoTracking()
-                .OrderBy(e => e.Id)
-                .Select(e => new Employee
+      .AsNoTracking()
+      .Where(e => e.IsActive)
+      .OrderBy(e => e.Id)
+                  .Select(e => new Employee
                 {
                     Id = e.Id,
                     FullName = e.FullName,
