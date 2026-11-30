@@ -2,6 +2,7 @@
 @layout TransportIn.Components.Layout.AdminLayout
 @inject TransportIn.Services.AuthService AuthService
 @inject TransportIn.Services.OrderService OrderService
+@inject TransportIn.Services.DriverReportService ReportService
 @inject TransportIn.Services.FleetService FleetService
 @inject TransportIn.Services.EmployeeService EmployeeService
 @implements IDisposable
@@ -34,7 +35,7 @@
             {
                 <a class="nav-link @(IsActive("/history") ? "active" : "")" href="/history"><i class="bi bi-clock-history"></i> Історія</a>
             }
-            <a class="nav-link @(IsActive("/counter") ? "active" : "")" href="/counter"><i class="bi bi-graph-up-arrow"></i> Аналітика</a>
+           
         </nav>
     </aside>
 
@@ -309,6 +310,7 @@
                                     var showAll = showAllVehicles || suitable.Count == 0;
                                     var allVehicles = FleetService.GetAllVehicles();
                                     var candidates = showAll ? allVehicles : suitable;
+                                    var vehBlocked = OrderService.GetVehicleUnavailability(selectedOrder.Id);
                                     var chosen = allVehicles.Where(v => selectedPlates.Contains(v.LicensePlate)).ToList();
                                     var coverageError = chosen.Count == 0 ? null : CoverageError(selectedOrder, chosen);
                                 }
@@ -336,17 +338,19 @@
 
                                 <div class="table-responsive">
                                     <table class="modern-table">
-                                        <thead><tr><th></th><th>Модель</th><th>Номер</th><th>Вантаж.</th><th>Об'єм</th><th>Реф.</th></tr></thead>
+                                        <thead><tr><th></th><th>Модель</th><th>Номер</th><th>Вантаж.</th><th>Об'єм</th><th>Реф.</th><th>Стан</th></tr></thead>
                                         <tbody>
                                             @foreach (var v in candidates)
                                             {
-                                                <tr class="match-table-row @(selectedPlates.Contains(v.LicensePlate) ? "selected" : "")" @onclick="() => TogglePlate(v.LicensePlate)">
-                                                    <td><input type="checkbox" checked="@selectedPlates.Contains(v.LicensePlate)" @onclick="() => TogglePlate(v.LicensePlate)" @onclick:stopPropagation="true" /></td>
+                                                var vehReason = vehBlocked.TryGetValue(v.LicensePlate, out var vehWhy) ? vehWhy : null;
+                                                <tr class="match-table-row @(selectedPlates.Contains(v.LicensePlate) ? "selected" : "")" style="@(vehReason != null ? "opacity:.5;cursor:not-allowed" : "")" @onclick="() => TogglePlate(v.LicensePlate, vehReason != null)">
+                                                    <td><input type="checkbox" disabled="@(vehReason != null)" checked="@selectedPlates.Contains(v.LicensePlate)" @onclick="() => TogglePlate(v.LicensePlate, vehReason != null)" @onclick:stopPropagation="true" /></td>
                                                     <td><strong>@v.BrandModel</strong></td>
                                                     <td><span class="code-text">@v.LicensePlate</span></td>
                                                     <td>@v.CapacityTons т</td>
                                                     <td>@v.VolumeM3 м³</td>
                                                     <td>@(v.HasRefrigerator ? "✅" : "—")</td>
+                                                    <td style="color:@(vehReason != null ? "#f87171" : "#34d399")">@(vehReason ?? "Вільний")</td>
                                                 </tr>
                                             }
                                         </tbody>
@@ -386,10 +390,7 @@
                             {
                                 <div class="row g-3">
                                     <div class="col-12">
-                                        <div class="form-section-title">
-                                            <i class="bi bi-person-badge"></i> Повідомлення менеджеру
-                                        </div>
-
+                                        <div class="form-section-title"><i class="bi bi-person-badge"></i> Клієнт / вантаж</div>
                                         <div class="inbox-list" style="max-height:300px">
                                             @foreach (var m in messages.Where(x => x.Category == "manager"))
                                             {
@@ -597,12 +598,14 @@
 
         LoadOrders();
 
-        await LoadNotifications();
+                ReportService.OnChange += OnChanged;
+        LoadMessages();
     }
 
     private void OnChanged() => InvokeAsync(() =>
     {
         LoadOrders();
+        LoadMessages();
         StateHasChanged();
     });
 
@@ -759,8 +762,14 @@
         matchWarning = ""; confirmPlate = "";
     }
 
-    private void TogglePlate(string plate)
+    private void TogglePlate(string plate, bool isBlocked = false)
     {
+        if (isBlocked)
+        {
+            matchWarning = "Цей автомобіль зараз недоступний: він несправний або виконує інше замовлення.";
+            return;
+        }
+
         if (!selectedPlates.Remove(plate))
             selectedPlates.Add(plate);
         matchWarning = ""; confirmPlate = "";
@@ -812,21 +821,6 @@
 
         var orderId = selectedOrder.Id;
         var plates = selectedPlates.ToList();
-
-        var busyPlates = orders
-            .Where(x => x.Id != orderId && (x.Status == "В роботі" || x.Status == "Призупинено"))
-            .SelectMany(x => x.Vehicles.Select(v => v.Plate))
-            .Where(p => plates.Contains(p))
-            .Distinct()
-            .ToList();
-
-        var key = string.Join(";", plates.OrderBy(p => p));
-        if (busyPlates.Count > 0 && confirmPlate != key)
-        {
-            matchWarning = $"Увага! Транспорт {string.Join(", ", busyPlates)} вже призначений на інше активне замовлення. Натисніть «Призначити» ще раз, щоб призначити все одно.";
-            confirmPlate = key;
-            return;
-        }
 
         var error = OrderService.AssignVehiclesToOrder(orderId, plates);
         if (error != null)
@@ -919,15 +913,43 @@
     }
 
     // ===== Повідомлення =====
-    private void OpenMessage(MessageVM m) { openedMessage = m; m.IsRead = true; replyingTo = null; replyText = ""; }
+    // Менеджер бачить лише повідомлення типу «Клієнт / вантаж»; «ДТП / дорога» адресовані адміну
+    private void LoadMessages()
+    {
+        var openedId = openedMessage?.Id;
+        var savedReplies = ReportService.GetReplies();
+
+        messages = ReportService.GetReports("manager").Select(r => new MessageVM
+        {
+            Id = r.Id,
+            SenderName = r.OrderId.HasValue ? $"{r.DriverName} · замовлення №{r.OrderId}" : r.DriverName,
+            Subject = r.Subject,
+            Body = r.Body,
+            Category = "manager",
+            Time = r.CreatedAt.ToLocalTime().ToString("dd.MM HH:mm"),
+            IsRead = r.IsRead,
+            Replies = savedReplies.TryGetValue(r.Id, out var rep)
+                ? rep.Select(x => new ReplyVM { Text = x.Text, Time = x.At.ToLocalTime().ToString("dd.MM HH:mm") }).ToList()
+                : new()
+        }).ToList();
+
+        openedMessage = openedId.HasValue ? messages.FirstOrDefault(m => m.Id == openedId) : null;
+    }
+
+    private void OpenMessage(MessageVM m) { openedMessage = m; if (!m.IsRead) MarkRead(m); replyingTo = null; replyText = ""; }
     private void CloseMessage() { openedMessage = null; replyingTo = null; replyText = ""; }
-    private void MarkRead(MessageVM m) => m.IsRead = true;
+    private void MarkRead(MessageVM m) { m.IsRead = true; ReportService.MarkRead(m.Id); }
     private void ReplyMessage(MessageVM m) { replyingTo = m; replyText = ""; }
     private void SendReply()
     {
         if (replyingTo == null || string.IsNullOrWhiteSpace(replyText)) return;
-        replyingTo.Replies.Add(new ReplyVM { Text = replyText.Trim(), Time = DateTime.Now.ToString("HH:mm") });
-        replyingTo = null; replyText = "";
+
+        // Зберігаємо відповідь у БД; список перечитається через ReportService.OnChange
+        if (ReportService.Reply(replyingTo.Id, replyText))
+        {
+            replyingTo = null;
+            replyText = "";
+        }
     }
 
     private string MgrErr(string k) => mgrErrors.ContainsKey(k) ? "is-invalid" : "";
@@ -961,5 +983,6 @@
         OrderService.OnChange -= OnChanged;
         FleetService.OnChange -= OnChanged;
         EmployeeService.OnChange -= OnChanged;
+        ReportService.OnChange -= OnChanged;
     }
 }
