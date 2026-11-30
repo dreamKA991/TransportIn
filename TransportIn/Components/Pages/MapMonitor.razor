@@ -4,6 +4,7 @@
 @inject TransportIn.Services.AuthService AuthService
 @inject TransportIn.Services.FleetService FleetService
 @inject TransportIn.Services.HistoryService HistoryService
+@inject TransportIn.Services.EmergencyService Emergency
 @inject NavigationManager Navigation
 @inject IJSRuntime JS
 @implements IAsyncDisposable
@@ -33,7 +34,7 @@
             {
                 <a class="nav-link @(IsActive("/history") ? "active" : "")" href="/history"><i class="bi bi-clock-history"></i> Історія</a>
             }
-            <a class="nav-link @(IsActive("/counter") ? "active" : "")" href="/counter"><i class="bi bi-graph-up-arrow"></i> Аналітика</a>
+
         </nav>
     </aside>
 
@@ -238,6 +239,29 @@
                             }
                         </div>
                     </div>
+                    <!-- Мости -->
+                    <div class="modern-card">
+                        <div class="card-header-custom">
+                            <h5><span class="header-icon amber"><i class="bi bi-sign-stop"></i></span> Мости</h5>
+                            <span class="badge-count">@TransportIn.Services.EmergencyService.Bridges.Count(b => Emergency.IsBridgeClosed(b.Name)) закр.</span>
+                        </div>
+                        <div class="card-body-custom">
+                            @foreach (var br in TransportIn.Services.EmergencyService.Bridges)
+                            {
+                                var closed = Emergency.IsBridgeClosed(br.Name);
+                                <div class="d-flex justify-content-between align-items-center mb-2" style="font-size:.82rem">
+                                    <div>
+                                        <span>@(closed ? "⛔" : "🌉")</span> <strong>@br.Name</strong>
+                                        <div style="color:var(--text-secondary)">@(closed ? "закритий" : "відкритий")</div>
+                                    </div>
+                                    @if (CanEditZones)
+                                    {
+                                        <button class="btn-action @(closed ? "" : "cancel")" style="padding:.15rem .5rem" @onclick="() => ToggleBridge(br.Name)">@(closed ? "Відкрити" : "Закрити")</button>
+                                    }
+                                </div>
+                            }
+                        </div>
+                    </div>
 
                     <!-- Події -->
                     <div class="modern-card">
@@ -261,7 +285,13 @@
                 <div class="map-wrap">
                     <div style="position:relative;width:100%;height:100%;min-height:680px">
                         <div @ref="mapEl" style="position:absolute;inset:0;border-radius:12px;overflow:hidden"></div>
-
+                        @if (Emergency.CurrentEmergency == "Повітряна тривога")
+                        {
+                            <div style="position:absolute;inset:0;z-index:500;pointer-events:none;border-radius:12px;background:rgba(220,38,38,.18);box-shadow:inset 0 0 0 4px rgba(220,38,38,.9), inset 0 0 80px rgba(220,38,38,.55)"></div>
+                            <div style="position:absolute;top:12px;left:12px;z-index:1000;background:rgba(220,38,38,.95);color:#fff;padding:.4rem .9rem;border-radius:8px;font-size:.85rem;font-weight:600">
+                                <i class="bi bi-exclamation-triangle-fill me-1"></i> ТРИВОГА: @Emergency.CurrentEmergency
+                            </div>
+                        }
                         @if (drawing)
                         {
                             <div style="position:absolute;top:12px;left:50%;transform:translateX(-50%);z-index:1000;background:rgba(239,68,68,.92);color:#fff;padding:.5rem 1rem;border-radius:8px;font-size:.85rem">
@@ -306,6 +336,10 @@
         public int LiveOrderId; public double[]? PointDist;
         public TransportIn.Services.VehicleLive? Live;   // поточне замовлення з БД (null, якщо машина вільна)
         public string OrderLabel = "";
+        public bool NoRoute; public string NoRouteNote = "";
+        public bool StraightFallback, Retrying;   // маршрут побудовано за прямими лініями (сервіс маршрутів недоступний)
+        public DateTime RetryAt;
+        public bool RouteStale;   // заборони змінились, поки машина стояла на пункті: перерахувати, коли рушить
     }
     private class ThreatZone
     {
@@ -318,6 +352,16 @@
         public double[][] Pts = Array.Empty<double[]>();
     }
 
+    private class RouteResult
+    {
+        public bool Ok { get; set; }
+        public string? Reason { get; set; }
+        public string? Blocker { get; set; }
+        public double[][]? Line { get; set; }
+        public double Km { get; set; }
+        public double Min { get; set; }
+        public bool Rerouted { get; set; }
+    }
     // ===== Стан =====
     private ElementReference mapEl;
     private IJSObjectReference? module;
@@ -332,6 +376,10 @@
     private int tickCount;
     private bool routeBusy;
     private readonly HashSet<string> routeFailed = new();
+    private string lastBlocksKey = "";
+    private DateTime blocksChangedAt;
+    private bool blocksPending;
+    private readonly HashSet<string> rebuildPlates = new();
 
     private List<MapVehicle> vehicles = new();
     private List<ThreatZone> zones = new();
@@ -372,23 +420,27 @@
             Navigation.NavigateTo("/");
             return;
         }
-
-        zones = new()
+        if (AuthService.CurrentUser.Role == TransportIn.Models.UserRole.Driver)
         {
-            new() { Id = zoneSeq++, Title = "ДТП, Оболонський проспект", Lat = 50.4990, Lng = 30.4985, Radius = 300, Level = "danger" },
-            new() { Id = zoneSeq++, Title = "Обмеження руху, Хрещатик", Lat = 50.4475, Lng = 30.5226, Radius = 350, Level = "warning" },
-        };
+            Navigation.NavigateTo("/driver-dashboard");
+            return;
+        }
+
+        SyncZones();
+        Emergency.OnChange += OnEmergencyChanged;
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (!firstRender || AuthService.CurrentUser == null) return;
+        if (!firstRender || AuthService.CurrentUser == null
+    || AuthService.CurrentUser.Role == TransportIn.Models.UserRole.Driver) return;
         try
         {
             module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/mapMonitor.js");
             self = DotNetObjectReference.Create(this);
             await module.InvokeVoidAsync("init", mapEl, self);
             await module.InvokeVoidAsync("setZones", ZonesPayload());
+            await module.InvokeVoidAsync("setBridges", BridgesPayload());
 
             await BuildRoutesAsync();
             liveStates = HistoryService.GetVehicleStates();
@@ -401,6 +453,7 @@
 
             isReady = true;
             StateHasChanged();
+            lastBlocksKey = BlocksKey();
             timer = new System.Threading.Timer(_ => { _ = InvokeAsync(TickAsync); }, null, 1000, 1000);
         }
         catch (Exception ex)
@@ -481,6 +534,27 @@
     private async Task TickAsync()
     {
         if (disposed || !isReady) return;
+        // Мости й зони на карті оновлюємо одразу, а маршрути перераховуємо, коли заборони не мінялись 2,5 с
+        // (щоб серія кліків не засипала сервіс маршрутів запитами)
+        var bk = BlocksKey();
+        if (bk != lastBlocksKey)
+        {
+            lastBlocksKey = bk;
+            blocksChangedAt = DateTime.UtcNow;
+            blocksPending = true;
+            try
+            {
+                await module!.InvokeVoidAsync("cancelPending");   // старі запити в черзі вже не потрібні
+                await module!.InvokeVoidAsync("setZones", ZonesPayload());
+                await module!.InvokeVoidAsync("setBridges", BridgesPayload());
+            }
+            catch { }
+        }
+        if (blocksPending && (DateTime.UtcNow - blocksChangedAt).TotalSeconds >= 5)
+        {
+            blocksPending = false;
+            try { await OnBlocksChangedAsync(); } catch { }
+        }
         if (!usingDemo && ++tickCount % 3 == 0)
         {
             try
@@ -491,8 +565,18 @@
             catch { }
         }
 
+        // Лінія була за прямими, бо сервіс маршрутів не відповів: через 20 с пробуємо побудувати по дорогах
+        if (!usingDemo && !routeBusy)
+        {
+            foreach (var v in vehicles.Where(v => v.StraightFallback && v.LiveOrderId != 0 && DateTime.UtcNow >= v.RetryAt))
+            {
+                v.StraightFallback = false;
+                v.LiveOrderId = 0;
+            }
+        }
+
         // Маршрут за реальними адресами будується у фоні, поки машина стоїть на базі
-        if (!usingDemo && !routeBusy && NeedsLiveRoutes())
+        if (!usingDemo && !routeBusy && !blocksPending && NeedsLiveRoutes())
             _ = PrepareLiveRoutesAsync();
 
         Tick();
@@ -524,14 +608,14 @@
             for (int i = 0; i < vehicles.Count; i++)
             {
                 if (disposed || module == null) return;
+                if (blocksPending) break;   
                 var v = vehicles[i];
 
                 if (!liveStates.TryGetValue(v.Plate, out var live))
                 {
                     if (v.LiveOrderId == 0) continue;
-                    // Замовлення завершено: машина лишається там, де закінчила, і стає вільною (маршрут прибирається)
                     v.Pts = null; v.Cum = null; v.PointDist = null;
-                    v.RouteName = ""; v.LiveOrderId = 0; v.Dist = 0;
+                    v.RouteName = ""; v.LiveOrderId = 0; v.Dist = 0; v.NoRoute = false;
                     AddAlert($"✅ {v.Plate}: замовлення виконано, машина вільна");
                     continue;
                 }
@@ -539,6 +623,7 @@
                 if (v.LiveOrderId == live.OrderId) continue;
                 var key = $"{v.Plate}#{live.OrderId}";
                 if (routeFailed.Contains(key)) continue;
+                var blocksAtStart = BlocksKey();
 
                 // 1) Геокодування адрес без координат (не частіше 1 запиту за секунду), результат зберігається в БД
                 foreach (var p in live.Points.Where(p => p.Lat == null || p.Lng == null).ToList())
@@ -552,31 +637,69 @@
                     await Task.Delay(1100);
                 }
 
-                // 2) Маршрут по дорогах між послідовними пунктами
-                // Маршрут починається з поточного місця машини (база або місце попереднього замовлення)
+                // 2) Маршрут від поточного місця машини до ще не пройдених пунктів, з об'їздом заборон
                 var start = new[] { v.Lat, v.Lng };
                 var all = new List<double[]> { start };
                 var dists = new double[live.Points.Count];
                 var legEnds = new int[live.Points.Count];
                 var prev = start;
-                bool any = false;
+                bool any = false, rerouted = false, noWay = false;
+                int straightLegs = 0;
+                bool cancelled = false;
+                string noWayText = "";
+                int from = Math.Clamp(live.CurrentIndex, 0, Math.Max(0, live.Points.Count - 1));
 
                 for (int k = 0; k < live.Points.Count; k++)
                 {
                     var p = live.Points[k];
-                    if (p.Lat == null || p.Lng == null) { legEnds[k] = all.Count - 1; continue; }
+                    if (k < from || p.Lat == null || p.Lng == null) { legEnds[k] = all.Count - 1; continue; }
 
                     var to = new[] { p.Lat.Value, p.Lng.Value };
-                    double[][]? road = null;
-                    try { road = await module.InvokeAsync<double[][]?>("getRoadRoute", (object)new[] { prev, to }); } catch { }
+                    var res = await SafeRouteAsync(prev, to);
+                    if (res != null && res.Reason == "cancelled") { cancelled = true; break; }
+                    if (res != null && !res.Ok && res.Reason == "blocked")
+                    {
+                        noWay = true; noWayText = res.Blocker ?? "заборона на шляху";
+                        break;
+                    }
 
-                    var leg = road is { Length: > 1 } ? road : new[] { prev, to };
+                    var legOk = res != null && res.Ok && res.Line != null && res.Line.Length > 1;
+                    if (!legOk) straightLegs++;
+                    var leg = legOk ? res!.Line! : new[] { prev, to };
+                    if (res != null && res.Rerouted) rerouted = true;
+
                     all.AddRange(leg.Skip(1));
                     legEnds[k] = all.Count - 1;
                     prev = to;
                     any = true;
                 }
 
+                // Заборони змінились, поки будувався маршрут: результат застарів, побудуємо знову
+                if (cancelled || BlocksKey() != blocksAtStart) continue;
+
+                // Проїзд неможливий: машина стоїть, маршрут не показуємо
+                if (noWay)
+                {
+                    v.Pts = null; v.Cum = null; v.PointDist = null;
+                    v.NoRoute = true; v.NoRouteNote = "Проїзд неможливий: " + noWayText;
+                    v.RouteName = ""; v.LiveOrderId = live.OrderId; v.Dist = 0;
+                    rebuildPlates.Remove(v.Plate);
+                    AddAlert($"⛔ {v.Plate}: проїзду немає ({noWayText})");
+                    continue;
+                }
+
+                // Мости закриті, а сервіс маршрутів не відповів: пряма лінія пішла б через воду, тому чекаємо й повторюємо
+                if (straightLegs > 0 && Emergency.GetClosedBridges().Count > 0)
+                {
+                    if (!v.Retrying)
+                        AddAlert($"⚠️ {v.Plate}: сервіс маршрутів не відповів, повторюємо (мости закриті)");
+                    v.Pts = null; v.Cum = null; v.PointDist = null;
+                    v.LiveOrderId = live.OrderId;
+                    v.StraightFallback = true; v.Retrying = true;
+                    v.RetryAt = DateTime.UtcNow.AddSeconds(20);
+                    rebuildPlates.Remove(v.Plate);
+                    continue;
+                }
                 // Жодну адресу не вдалося знайти: лишається старий шаблонний маршрут
                 if (!any)
                 {
@@ -590,10 +713,32 @@
                 for (int k = 0; k < dists.Length; k++) dists[k] = cum[legEnds[k]];
 
                 v.Pts = pts; v.Cum = cum; v.PointDist = dists;
+                v.NoRoute = false; v.NoRouteNote = "";
                 v.RouteName = $"Замовлення №{live.OrderId}";
                 v.LiveOrderId = live.OrderId;
                 v.Dist = 0; v.Dir = 1;
-                AddAlert($"🚚 {v.Plate}: маршрут замовлення №{live.OrderId} побудовано");
+
+                var wasRetry = v.Retrying;
+                v.StraightFallback = straightLegs > 0;
+                v.Retrying = v.StraightFallback;
+                v.RetryAt = DateTime.UtcNow.AddSeconds(20);
+                var wasRebuild = rebuildPlates.Remove(v.Plate);
+
+                if (v.StraightFallback)
+                {
+                    if (!wasRetry)
+                        AddAlert($"⚠️ {v.Plate}: сервіс маршрутів не відповів, лінія за прямими. Повторимо через 20 с");
+                }
+                else if (wasRetry)
+                    AddAlert($"✅ {v.Plate}: маршрут уточнено по дорогах");
+                else if (wasRebuild)
+                    AddAlert(rerouted
+                        ? $"🔀 {v.Plate}: маршрут перебудовано, об'їзд закритих ділянок"
+                        : $"🔀 {v.Plate}: маршрут перераховано, об'їзд не знадобився");
+                else
+                    AddAlert(rerouted
+                        ? $"🚚 {v.Plate}: маршрут замовлення №{live.OrderId} побудовано з об'їздом"
+                        : $"🚚 {v.Plate}: маршрут замовлення №{live.OrderId} побудовано");
             }
 
             if (module != null)
@@ -640,22 +785,44 @@
             v.Live = live;
             v.OrderLabel = live == null ? "" : $"№{live.OrderId}: {live.Label}";
 
+            // Машина рушила після стоянки, а заборони за цей час змінились: перераховуємо маршрут
+            if (v.RouteStale && live != null && !live.Stopped && !blocksPending)
+            {
+                v.RouteStale = false;
+                rebuildPlates.Add(v.Plate);
+                v.LiveOrderId = 0;
+            }
+
             if (!usingDemo && live == null)
             {
                 v.Status = "free"; v.Speed = 0; v.Note = ""; v.InZoneId = 0;
                 continue;
             }
+            // Об'їзду немає: машина стоїть, поки заборону не зніметься
+            if (v.NoRoute)
+            {
+                v.Status = "blocked"; v.Speed = 0; v.Note = v.NoRouteNote;
+                continue;
+            }
 
+            // Заборони змінились: поки маршрут перераховується, машина чекає, щоб не в'їхати в нову зону
+            if (blocksPending || rebuildPlates.Contains(v.Plate))
+            {
+                v.Speed = 0; v.Note = "Перераховується маршрут…";
+                continue;
+            }
             // Замовлення вже є, але маршрут ще будується (або адреси не знайдено)
             if (v.Pts == null || v.Cum == null)
             {
                 v.Speed = 0;
                 if (live != null)
                 {
-                    v.Status = live.Stopped ? "loading" : "moving";
-                    v.Note = routeFailed.Contains($"{v.Plate}#{live.OrderId}")
+                                        v.Note = routeFailed.Contains($"{v.Plate}#{live.OrderId}")
                         ? "Маршрут не побудовано: адреси не знайдено на карті"
-                        : "Будується маршрут…";
+                        : v.StraightFallback
+                            ? "Сервіс маршрутів не відповів, повторюємо кожні 20 с"
+                            : "Будується маршрут…";
+                      
                 }
                 continue;
             }
@@ -700,6 +867,15 @@
                     }
                     else if (v.Dist < target - 1)
                     {
+                        // Страховка: червона зона попереду, машина зупиняється перед нею й чекає
+                        var ahead = PointAt(v.Pts, v.Cum, Math.Min(target, v.Dist + BaseStepMeters * 2));
+                        if (ZoneAt(ahead.Item1, ahead.Item2)?.Level == "danger")
+                        {
+                            v.Status = "moving"; v.Speed = 0;
+                            v.Note = "Зупинено перед зоною загрози, очікує перерахунку маршруту";
+                            continue;
+                        }
+
                         double kk = zone?.Level == "warning" ? 0.35 : 1.0;
                         v.Dist = Math.Min(target, v.Dist + BaseStepMeters * kk);
                         v.Status = "moving"; v.Speed = (int)Math.Round(45 * kk);
@@ -785,7 +961,90 @@
         alerts.Insert(0, $"{DateTime.Now:HH:mm:ss}  {text}");
         if (alerts.Count > 6) alerts.RemoveAt(alerts.Count - 1);
     }
+    // ===== Заборони (закриті мости, червоні зони) та перебудова маршрутів =====
+    private string BlocksKey() =>
+        string.Join(",", zones.Where(z => z.Level == "danger").Select(z => z.Id)) + "|" +
+        string.Join(",", Emergency.GetClosedBridges().Select(b => b.Name));
 
+    private object BlocksPayload()
+    {
+        var list = new List<object>();
+        foreach (var z in zones.Where(z => z.Level == "danger"))
+            list.Add(new { lat = z.Lat, lng = z.Lng, radius = z.Radius, kind = "zone", name = z.Title });
+        foreach (var b in Emergency.GetClosedBridges())
+            list.Add(new { lat = b.Lat, lng = b.Lng, radius = TransportIn.Services.EmergencyService.BridgeRadius, kind = "bridge", name = b.Name });
+        return list;
+    }
+
+    private object ViasPayload() =>
+        Emergency.GetOpenBridges().Select(b => new[] { b.Lat, b.Lng }).ToList();
+
+    private object BridgesPayload() =>
+        TransportIn.Services.EmergencyService.Bridges
+            .Select(b => new
+            {
+                name = b.Name,
+                lat = b.Lat,
+                lng = b.Lng,
+                radius = TransportIn.Services.EmergencyService.BridgeRadius,
+                closed = Emergency.IsBridgeClosed(b.Name)
+            })
+            .ToList();
+
+    private async Task<RouteResult?> SafeRouteAsync(double[] from, double[] to)
+    {
+        try { return await module!.InvokeAsync<RouteResult?>("getSafeRoute", from, to, BlocksPayload(), ViasPayload()); }
+        catch { return null; }
+    }
+
+    // Змінилися заборони: перемальовуємо мости й перераховуємо маршрути машин із активними замовленнями
+    private async Task OnBlocksChangedAsync()
+    {
+        if (module == null) return;
+        await module.InvokeVoidAsync("setZones", ZonesPayload());
+        await module.InvokeVoidAsync("setBridges", BridgesPayload());
+        if (usingDemo) return;
+
+        foreach (var v in vehicles.Where(v => v.LiveOrderId != 0 || v.NoRoute))
+        {
+            // Машина стоїть на пункті (завантаження/розвантаження чи призупинено): зараз маршрут їй не потрібен
+            if (v.Live is { Stopped: true } && !v.NoRoute)
+            {
+                v.RouteStale = true;
+                continue;
+            }
+            rebuildPlates.Add(v.Plate);
+            v.LiveOrderId = 0;
+            v.NoRoute = false;
+        }
+        AddAlert("🔀 Змінились заборони на проїзд: перераховуємо маршрути");
+    }
+
+    private void ToggleBridge(string name)
+    {
+        var closed = Emergency.IsBridgeClosed(name);
+        Emergency.SetBridgeClosed(name, !closed);
+        AddAlert(closed ? $"🌉 Міст відкрито: {name}" : $"⛔ Міст закрито: {name}");
+    }
+
+    private void OnEmergencyChanged()
+    {
+        if (disposed) return;
+        // Зони могли змінити в іншій сесії: підтягуємо їх у потоці цієї сторінки
+        _ = InvokeAsync(() =>
+        {
+            SyncZones();
+            StateHasChanged();
+        });
+    }
+
+    // Зони загроз зберігаються у спільному EmergencyService; тут лише локальна копія для відображення
+    private void SyncZones()
+    {
+        zones = Emergency.GetZones()
+            .Select(z => new ThreatZone { Id = z.Id, Title = z.Title, Lat = z.Lat, Lng = z.Lng, Radius = z.Radius, Level = z.Level })
+            .ToList();
+    }
     // ===== Взаємодія з JS =====
     private async Task PushVehicles()
     {
@@ -819,15 +1078,8 @@
     {
         if (!drawing) return;
         var title = string.IsNullOrWhiteSpace(newZoneTitle) ? "Зона загрози" : newZoneTitle.Trim();
-        zones.Add(new ThreatZone
-        {
-            Id = zoneSeq++,
-            Title = title,
-            Lat = lat,
-            Lng = lng,
-            Radius = Math.Clamp(newZoneRadius, 100, 5000),
-            Level = newZoneLevel
-        });
+        Emergency.AddZone(title, lat, lng, Math.Clamp(newZoneRadius, 100, 5000), newZoneLevel);
+        SyncZones();
         AddAlert($"➕ Додано зону «{title}»");
         drawing = false;
         if (module != null)
@@ -876,7 +1128,8 @@
 
     private async Task RemoveZone(ThreatZone z)
     {
-        zones.Remove(z);
+        Emergency.RemoveZone(z.Id);
+        SyncZones();
         AddAlert($"➖ Видалено зону «{z.Title}»");
         if (module != null) await module.InvokeVoidAsync("setZones", ZonesPayload());
     }
@@ -925,6 +1178,7 @@
     public async ValueTask DisposeAsync()
     {
         disposed = true;
+        Emergency.OnChange -= OnEmergencyChanged;
         timer?.Dispose();
         try
         {

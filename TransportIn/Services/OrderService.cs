@@ -45,12 +45,28 @@ namespace TransportIn.Services
         public string Status { get; set; } = "";
     }
 
+    public class DriverOrderInfo
+    {
+        public int Id { get; set; }
+
+        public string CustomerCompany { get; set; } = "";
+        public string CustomerName { get; set; } = "";
+        public string CustomerPhone { get; set; } = "";
+
+        public string CargoName { get; set; } = "";
+        public double WeightTons { get; set; }
+        public double VolumeM3 { get; set; }
+        public bool RequiresRefrigerator { get; set; }
+
+        public string AssignedVehiclePlate { get; set; } = "";
+        public string Status { get; set; } = "";
+    }
     public partial class OrderService
     {
         private readonly IDbContextFactory<AppDbContext> _contextFactory;
-        private readonly EmergencyService _emergency;
+        private readonly EmergencyService? _emergency;
 
-        public OrderService(IDbContextFactory<AppDbContext> contextFactory, EmergencyService emergency)
+        public OrderService(IDbContextFactory<AppDbContext> contextFactory, EmergencyService? emergency = null)
         {
             _contextFactory = contextFactory;
             _emergency = emergency;
@@ -512,7 +528,7 @@ namespace TransportIn.Services
                 return false;
 
             // Підтвердження виїзду блокується на сервері під час тривоги, перекриття мостів, урагану, снігопаду
-            if (stages[next].IsDeparture && PointWorkflow.IsDepartureBlocked(_emergency.CurrentEmergency))
+            if (stages[next].IsDeparture && PointWorkflow.IsDepartureBlocked(_emergency?.CurrentEmergency ?? ""))
                 return false;
 
             var previous = point.Status;

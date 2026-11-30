@@ -24,6 +24,7 @@ builder.Services.AddSingleton<TransportIn.Services.HistoryService>();
 builder.Services.AddScoped<TransportIn.Services.ExpertRulesService>();
 builder.Services.AddSingleton<EmployeeService>();
 builder.Services.AddScoped<RoadEventService>();
+builder.Services.AddScoped<NotificationService>();
 var app = builder.Build();
 using (var scope = app.Services.CreateScope())
 {

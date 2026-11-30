@@ -1,4 +1,5 @@
-﻿// wwwroot/js/driverMap.js
+﻿import { routeAvoiding, lineHitsZone } from './routeAvoid.js';
+// wwwroot/js/driverMap.js
 // Карта маршруту для кабінету водія: пункти замовлення, дорожній маршрут, відстань і час.
 // Leaflet підключений глобально в App.razor.
 
@@ -7,6 +8,7 @@ let layer = null;
 let lastKey = '';
 let lastRoute = null;
 let lastGeoAt = 0;
+let lastBuiltAt = 0;
 const geoCache = {};
 
 function ensureLeaflet() {
@@ -92,29 +94,8 @@ function haversineKm(a, b) {
 }
 
 // Дорожній маршрут через публічний OSRM; якщо недоступний — орієнтовно за прямими лініями
-async function buildRoute(points) {
-    try {
-        const coords = points.map(p => `${p.lng},${p.lat}`).join(';');
-        const ctrl = new AbortController();
-        const t = setTimeout(() => ctrl.abort(), 8000);
-        const r = await fetch(
-            `https://router.project-osrm.org/route/v1/driving/${coords}?overview=full&geometries=geojson`,
-            { signal: ctrl.signal });
-        clearTimeout(t);
-        if (r.ok) {
-            const j = await r.json();
-            if (j.code === 'Ok' && j.routes && j.routes.length) {
-                const rt = j.routes[0];
-                return {
-                    line: rt.geometry.coordinates.map(c => [c[1], c[0]]),
-                    km: rt.distance / 1000,
-                    min: rt.duration / 60,
-                    approx: false
-                };
-            }
-        }
-    } catch { }
-
+// Орієнтовний маршрут за прямими лініями, якщо OSRM недоступний
+function straightRoute(points) {
     let km = 0;
     for (let i = 1; i < points.length; i++) {
         km += haversineKm([points[i - 1].lat, points[i - 1].lng], [points[i].lat, points[i].lng]);
@@ -123,9 +104,34 @@ async function buildRoute(points) {
     return { line: points.map(p => [p.lat, p.lng]), km, min: km / 40 * 60, approx: true };
 }
 
+// Дорожній маршрут по ділянках між пунктами з об'їздом закритих мостів.
+// Пройдені ділянки малюються без обмежень, лише майбутні ділянки обходять заборони.
+async function buildRoute(points, currentIndex, blocks, vias) {
+    const line = [];
+    let km = 0, min = 0, rerouted = false;
+
+    for (let i = 0; i + 1 < points.length; i++) {
+        const a = [points[i].lat, points[i].lng];
+        const b = [points[i + 1].lat, points[i + 1].lng];
+        const history = i + 1 < currentIndex;
+        const res = await routeAvoiding([a, b], history ? [] : blocks, vias);
+
+        if (!res.ok) {
+            if (res.reason === 'blocked')
+                return { blocked: true, blocker: res.blocker || '', line: [], km: 0, min: 0, approx: false };
+            return straightRoute(points); // OSRM недоступний
+        }
+        line.push(...(line.length ? res.line.slice(1) : res.line));
+        km += res.km; min += res.min;
+        if (res.rerouted) rerouted = true;
+    }
+    return { line, km, min, approx: false, rerouted };
+}
+
 // Малює пункти й маршрут. Повертає координати, знайдені через геокодування (щоб C# зберіг їх у БД), відстань і час
-export async function showRoute(points, currentIndex) {
+export async function showRoute(points, currentIndex, blocks, vias, zones) {
     if (!map) return null;
+    blocks = blocks || []; vias = vias || []; zones = zones || [];
 
     const geocoded = [];
     const missing = [];
@@ -139,17 +145,37 @@ export async function showRoute(points, currentIndex) {
     }
 
     const ready = points.filter(p => p.lat != null && p.lng != null);
-    const key = ready.map(p => `${p.lat},${p.lng}`).join(';');
+    // У ключі координати й радіус: нова зона або її зміна має перебудувати маршрут
+    const blocksKey = blocks.map(b => `${b.name}@${b.lat},${b.lng},${b.radius}`).sort().join(',');
+    const key = ready.map(p => `${p.lat},${p.lng}`).join(';') + '|' + blocksKey + (blocks.length ? '|' + currentIndex : '');
     const keyChanged = key !== lastKey;
 
-    if (keyChanged) {
-        lastRoute = ready.length >= 2 ? await buildRoute(ready) : null;
+    // Якщо сервіс маршрутизації був недоступний і лінія прямая, пробуємо ще раз (не частіше ніж раз на 15 с)
+    const retry = !keyChanged && lastRoute && lastRoute.approx && Date.now() - lastBuiltAt > 15000;
+
+    if (keyChanged || retry) {
+        lastRoute = ready.length >= 2 ? await buildRoute(ready, currentIndex, blocks, vias) : null;
         lastKey = key;
+        lastBuiltAt = Date.now();
     }
 
     layer.clearLayers();
 
-    if (lastRoute) {
+    // Зони загроз і закриті мости на карті водія
+    for (const z of zones) {
+        const color = z.level === 'danger' ? '#ef4444' : '#f59e0b';
+        L.circle([z.lat, z.lng], { radius: z.radius, color, weight: 2, fillColor: color, fillOpacity: 0.2 })
+            .bindTooltip(`${z.level === 'danger' ? '⛔' : '⚠️'} ${esc(z.title)}`, { sticky: true })
+            .addTo(layer);
+    }
+    for (const b of blocks.filter(b => b.kind === 'bridge')) {
+        L.circle([b.lat, b.lng], { radius: b.radius, color: '#ef4444', weight: 2, fillColor: '#ef4444', fillOpacity: 0.25 })
+            .bindTooltip(`⛔ ${esc(b.name)} закрито`, { sticky: true })
+            .addTo(layer);
+    }
+
+    const drawable = lastRoute && !lastRoute.blocked;
+    if (drawable) {
         L.polyline(lastRoute.line, {
             color: '#3b82f6', weight: 5, opacity: lastRoute.approx ? 0.5 : 0.85,
             dashArray: lastRoute.approx ? '8 8' : null
@@ -176,20 +202,25 @@ export async function showRoute(points, currentIndex) {
 
     if (keyChanged && ready.length) {
         const bounds = L.latLngBounds(ready.map(p => [p.lat, p.lng]));
-        if (lastRoute) lastRoute.line.forEach(c => bounds.extend(c));
+        if (drawable) lastRoute.line.forEach(c => bounds.extend(c));
         map.fitBounds(bounds, { padding: [30, 30], maxZoom: 15 });
     }
 
     return {
         geocoded,
         missing,
-        km: lastRoute ? lastRoute.km : 0,
-        min: lastRoute ? lastRoute.min : 0,
-        approx: lastRoute ? lastRoute.approx : false,
-        hasRoute: !!lastRoute
+        km: drawable ? lastRoute.km : 0,
+        min: drawable ? lastRoute.min : 0,
+        approx: drawable ? lastRoute.approx : false,
+        hasRoute: !!drawable,
+        blocked: !!(lastRoute && lastRoute.blocked),
+        blocker: lastRoute && lastRoute.blocker ? lastRoute.blocker : '',
+        rerouted: !!(lastRoute && lastRoute.rerouted),
+        warnings: drawable
+            ? zones.filter(z => z.level === 'warning' && lineHitsZone(lastRoute.line, z)).map(z => z.title)
+            : []
     };
 }
-
 export function dispose() {
     try { if (map) map.remove(); } catch { }
     map = null; layer = null; lastKey = ''; lastRoute = null;

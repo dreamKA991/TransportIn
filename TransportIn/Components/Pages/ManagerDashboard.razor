@@ -7,6 +7,7 @@
 @inject TransportIn.Services.EmployeeService EmployeeService
 @implements IDisposable
 @inject NavigationManager Navigation
+@inject TransportIn.Services.NotificationService NotificationService
 
 @using System.Text.RegularExpressions
 
@@ -34,7 +35,7 @@
             {
                 <a class="nav-link @(IsActive("/history") ? "active" : "")" href="/history"><i class="bi bi-clock-history"></i> Історія</a>
             }
-            <a class="nav-link @(IsActive("/counter") ? "active" : "")" href="/counter"><i class="bi bi-graph-up-arrow"></i> Аналітика</a>
+           
         </nav>
     </aside>
 
@@ -393,11 +394,12 @@
                                         <div class="inbox-list" style="max-height:300px">
                                             @foreach (var m in messages.Where(x => x.Category == "manager"))
                                             {
-                                                <div class="msg-row @(m.IsRead ? "" : "unread")" @onclick="() => OpenMessage(m)">
+                                                <div class="msg-row @(m.IsRead ? "" : "unread")"
+                                                     @onclick="() => OpenMessage(m)">
                                                     <div class="msg-sender">@m.SenderName</div>
                                                     <div class="msg-preview">@m.Subject</div>
                                                     <div class="msg-meta">
-                                                        <span class="msg-cat manager">Менеджеру</span>
+                                                        <span class="msg-cat manager">Від водія</span>
                                                         <span>@m.Time</span>
                                                     </div>
                                                 </div>
@@ -478,6 +480,31 @@
 
 
     private List<string> allDrivers = new();
+    private List<TransportIn.Data.Entities.Notification> notifications = new();
+
+    private async Task LoadNotifications()
+    {
+        var userId = AuthService.CurrentUser?.Id;
+
+        if (userId == null)
+            return;
+
+        var dbNotifications =
+            await NotificationService.GetForUserAsync(userId.Value);
+
+        messages = dbNotifications.Select(n => new MessageVM
+        {
+            Id = n.Id,
+            SenderName = n.Message.Split('\n').FirstOrDefault() ?? "Водій",
+            Subject = n.Title,
+            Body = n.Message,
+            Category = n.NotificationType == "DriverReport_Admin"
+                ? "admin"
+                : "manager",
+            Time = n.CreatedAt.ToLocalTime().ToString("HH:mm"),
+            IsRead = n.IsRead
+        }).ToList();
+    }
 
     private void LoadOrders()
     {
@@ -557,7 +584,7 @@
     private static readonly Regex RxPhone = new(@"^0\d{9}$");
     private static readonly Regex RxEmail = new(@"^[^@\s]+@[^@\s]+\.[^@\s]+$");
 
-    protected override void OnInitialized()
+    protected override async Task OnInitializedAsync()
     {
         if (AuthService.CurrentUser?.Role != TransportIn.Models.UserRole.Manager)
         {

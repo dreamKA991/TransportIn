@@ -1,6 +1,9 @@
 ﻿@page "/admin-dashboard"
 @layout TransportIn.Components.Layout.AdminLayout
 @rendermode InteractiveServer
+@using TransportIn.Data.Entities
+@inject TransportIn.Services.RoadEventService RoadEventService
+@inject TransportIn.Services.NotificationService NotificationService
 
 @using System.Text.RegularExpressions
 
@@ -38,7 +41,6 @@
             {
                 <a class="nav-link @(IsActive("/history") ? "active" : "")" href="/history"><i class="bi bi-clock-history"></i> Історія</a>
             }
-            <a class="nav-link @(IsActive("/counter") ? "active" : "")" href="/counter"><i class="bi bi-graph-up-arrow"></i> Аналітика</a>
         </nav>
     </aside>
 
@@ -120,30 +122,30 @@
                                 </div>
                                 <div class="msg-detail-body">@openedDriverMessage.Body</div>
 
-@if (adminReplies.TryGetValue(openedDriverMessage.Id, out var sentReplies))
-{
-    @foreach (var r in sentReplies)
-    {
-        <div class="mt-2 p-2" style="background:rgba(59,130,246,.1);border-radius:6px;font-size:.85rem">
-            <strong>Ви</strong> · @r.At.ToLocalTime().ToString("dd.MM HH:mm")<br />@r.Text
-        </div>
-    }
-}
+                                @if (adminReplies.TryGetValue(openedDriverMessage.Id, out var sentReplies))
+                                {
+                                    @foreach (var r in sentReplies)
+                                    {
+                                        <div class="mt-2 p-2" style="background:rgba(59,130,246,.1);border-radius:6px;font-size:.85rem">
+                                            <strong>Ви</strong> · @r.At.ToLocalTime().ToString("dd.MM HH:mm")<br />@r.Text
+                                        </div>
+                                    }
+                                }
 
-@if (showDriverReplyBox)
-{
-    <textarea class="dark-input w-100 mt-3" rows="3" placeholder="Ваша відповідь водієві..." @bind="driverReplyText" @bind:event="oninput"></textarea>
-    <div class="d-flex gap-2 mt-2">
-        <button class="btn-action assign" @onclick="SendDriverReply" disabled="@string.IsNullOrWhiteSpace(driverReplyText)"><i class="bi bi-send"></i> Надіслати</button>
-        <button class="btn-action" @onclick="() => showDriverReplyBox = false">Скасувати</button>
-    </div>
-}
-else
-{
-    <div class="d-flex gap-2 mt-3">
+                                @if (showDriverReplyBox)
+                                {
+                                    <textarea class="dark-input w-100 mt-3" rows="3" placeholder="Ваша відповідь водієві..." @bind="driverReplyText" @bind:event="oninput"></textarea>
+                                    <div class="d-flex gap-2 mt-2">
+                                        <button class="btn-action assign" @onclick="SendDriverReply" disabled="@string.IsNullOrWhiteSpace(driverReplyText)"><i class="bi bi-send"></i> Надіслати</button>
+                                        <button class="btn-action" @onclick="() => showDriverReplyBox = false">Скасувати</button>
+                                    </div>
+                                }
+                                else
+                                {
+                                    <div class="d-flex gap-2 mt-3">
                                         <button class="btn-action assign" @onclick="OpenDriverReplyBox"><i class="bi bi-reply"></i> Відповісти</button>
-    </div>
-}
+                                    </div>
+                                }
                             </div>
                         }
                     }
@@ -167,49 +169,74 @@ else
 
             <!-- ===== ДОРОЖНІ ПОДІЇ ===== -->
             <div class="road-events-panel">
-                <div class="panel-title"><i class="bi bi-cone-striped"></i> Дорожні події (тестові)</div>
+                <div class="panel-title">
+                    <i class="bi bi-cone-striped"></i> Дорожні події (тестові)
+                </div>
+
                 <div class="row g-2 align-items-end mb-2">
                     <div class="col-md-3">
-                        <select class="dark-input w-100" @bind="newRoadEvent.Type">
+                        <select class="dark-input w-100" @bind="newRoadEvent.EventType">
                             <option value="ДТП">ДТП</option>
                             <option value="Ремонт дороги">Ремонт дороги</option>
                             <option value="Перекриття вулиці">Перекриття вулиці</option>
-                            <option value="Обвал">Обвал дороги</option>
+                            <option value="Обвал">Обвал</option>
                             <option value="Затор">Затор</option>
                         </select>
                     </div>
+
                     <div class="col-md-6">
-                        <input class="dark-input w-100 @(roadEventError ? "is-invalid" : "")" @bind="newRoadEvent.Location" @bind:event="oninput" @onkeydown="OnRoadEventKey" placeholder="Місце (напр. вул. Хрещатик, 1)" />
+                        <input class="dark-input w-100 @(roadEventError ? "is-invalid" : "")"
+                               @bind="newRoadEvent.Address"
+                               @bind:event="oninput"
+                               @onkeydown="OnRoadEventKey"
+                               placeholder="Місце події" />
+
                         @if (roadEventError)
                         {
                             <div class="invalid-feedback-modern">⚠ Вкажіть місце події</div>
                         }
                     </div>
+
                     <div class="col-md-3">
-                        <button class="btn-modern btn-add w-100" @onclick="AddRoadEvent"><i class="bi bi-plus-lg"></i> Додати подію</button>
+                        <button type="button"
+                                class="btn-modern btn-add w-100"
+                                @onclick="async () => await AddRoadEvent()">
+                            <i class="bi bi-plus-lg"></i> Додати подію
+                        </button>
                     </div>
                 </div>
 
                 @if (roadEvents.Count == 0)
                 {
                     <div style="color:var(--text-secondary);font-size:.82rem;padding:.5rem 0">
-                        <i class="bi bi-info-circle me-1"></i> Наразі активних дорожніх подій немає.
+                        <i class="bi bi-info-circle me-1"></i>
+                        Наразі дорожніх подій немає.
                     </div>
                 }
                 else
                 {
-                    @foreach (var ev in roadEvents.ToList())
+                    @foreach (var ev in roadEvents)
                     {
                         <div class="road-event-row">
                             <div>
-                                <span class="type-tag">@ev.Type</span>
-                                <span>@ev.Location</span>
-                                <span style="color:var(--text-secondary);font-size:.75rem;margin-left:.5rem">· @ev.Time</span>
+                                <span class="type-tag">@ev.EventType</span>
+                                <span>@ev.Address</span>
+                                <span style="color:var(--text-secondary);font-size:.75rem;margin-left:.5rem">
+                                    · @ev.StartedAt.ToString("dd.MM.yyyy HH:mm")
+                                </span>
                             </div>
-                            <button class="btn-icon danger" title="Видалити подію" @onclick="() => roadEvents.Remove(ev)"><i class="bi bi-x-lg"></i></button>
+
+                            <button class="btn-icon danger"
+                                    title="Видалити подію"
+                                    @onclick="() => DeleteRoadEvent(ev.Id)">
+                                <i class="bi bi-x-lg"></i>
+                            </button>
                         </div>
                     }
-                    <button class="btn-action mt-2" @onclick="() => roadEvents.Clear()"><i class="bi bi-trash"></i> Очистити всі</button>
+
+                    <button class="btn-action mt-2" @onclick="ClearRoadEvents">
+                        <i class="bi bi-trash"></i> Очистити всі
+                    </button>
                 }
             </div>
 
@@ -456,6 +483,7 @@ else
                                 <div class="col-md-4"><label class="form-label-modern">Пароль @(editingEmployeeId == null ? "* (мін. 6)" : "(мін. 6)")</label><input type="password" class="dark-input w-100 @EmpErr("Password")" @bind="newEmp.Password" placeholder="••••••" />@EmpMsg("Password")</div>
                                 <div class="col-md-6"><label class="form-label-modern">Телефон *</label><input class="dark-input w-100 @EmpErr("Phone")" @bind="newEmp.Phone" placeholder="0501234567" />@EmpMsg("Phone")<div class="field-hint">10 цифр, починається з 0 (+380… теж підійде)</div></div>
                                 <div class="col-md-6"><label class="form-label-modern">Email @(editingEmployeeId == null ? "*" : "")</label><input class="dark-input w-100 @EmpErr("Email")" @bind="newEmp.Email" placeholder="name@gmail.com" />@EmpMsg("Email")</div>
+                                <div class="col-md-12"><label class="form-label-modern">Адреса @(editingEmployeeId == null ? "*" : "")</label><input class="dark-input w-100 @EmpErr("Address")" @bind="newEmp.Address" placeholder="Хрещатик 1" />@EmpMsg("Address")<div class="field-hint">Формат: вулиця номер, наприклад Хрещатик 1</div></div>
                             </div>
                         }
                         else if (empTab == "passport")
@@ -511,10 +539,14 @@ else
                                 <button class="btn-action" @onclick="CancelEmployeeEdit"><i class="bi bi-x-lg"></i> Скасувати</button>
                             }
                         </div>
+                        @if (!string.IsNullOrEmpty(empSaveError))
+                        {
+                            <div class="mt-2" style="color:#f87171;font-size:.88rem"><i class="bi bi-exclamation-triangle-fill me-1"></i> @empSaveError</div>
+                        }
                     </div>
 
                     @{
-                        var allEmployees = EmployeeService.GetAllEmployees();
+                        var allEmployees = EmployeeService.GetAllEmployees(true);
                     }
                     @if (allEmployees.Count == 0)
                     {
@@ -534,7 +566,7 @@ else
                                         var self = IsSelf(emp);
                                         <tr>
                                             <td><span class="badge-modern badge-secondary">@emp.Id</span></td>
-                                            <td><strong>@emp.FullName</strong>@(self ? " (ви)" : "")</td>
+                                           <td><strong style="cursor:pointer" @onclick='() => OpenEmployeeView(emp)'>@emp.FullName</strong>@(self ? " (ви)" : "")</td>
                                             <td><span class="badge-modern badge-secondary">@emp.Role</span></td>
                                             <td>@emp.Phone</td>
                                             <td>
@@ -564,6 +596,41 @@ else
                                 </tbody>
                             </table>
                         </div>
+                    }
+                </div>
+            </div>
+
+            <!--Повідомлення-->
+            <div class="modern-card">
+                <div class="card-header-custom">
+                    <h5>Повідомлення від водіїв</h5>
+                    <span>@notifications.Count</span>
+                </div>
+
+                <div class="card-body-custom">
+                    @if (notifications.Count == 0)
+                    {
+                        <p>Нових повідомлень немає.</p>
+                    }
+                    else
+                    {
+                        @foreach (var notification in notifications)
+                        {
+                            <div class="notification-item">
+                                <h6>@notification.Title</h6>
+
+                                <p>@notification.Message</p>
+
+                                <small>
+                                    @notification.CreatedAt.ToLocalTime().ToString("dd.MM.yyyy HH:mm")
+                                </small>
+
+                                @if (!notification.IsRead)
+                                {
+                                    <span class="badge bg-warning">Нове</span>
+                                }
+                            </div>
+                        }
                     }
                 </div>
             </div>
@@ -621,24 +688,90 @@ else
     </main>
 </div>
 
-<!-- ===== МОДАЛЬНЕ ВІКНО ПІДТВЕРДЖЕННЯ ВИДАЛЕННЯ ===== -->
 @if (showDeleteModal)
 {
     <div class="modal-overlay" @onclick="CancelDelete">
         <div class="modal-content" @onclick:stopPropagation="true">
-            <h4><i class="bi bi-exclamation-triangle-fill" style="color:var(--danger-red)"></i> Підтвердження видалення</h4>
+            <h4><i class="bi bi-exclamation-triangle-fill" style="color:var(--danger-red)"></i> @confirmTitle</h4>
             <p>
-                Ви впевнені, що хочете видалити <strong style="color:var(--text-primary)">@deleteTargetName</strong>?<br>
-                Цю дію неможливо скасувати.
+                Ви впевнені, що хочете @confirmVerb <strong style="color:var(--text-primary)">@deleteTargetName</strong>?<br>
+                @confirmNote
             </p>
             <div class="d-flex gap-2 justify-content-end">
                 <button class="btn-modern" style="background:var(--bg-input);color:var(--text-primary);border:1px solid var(--border-color)" @onclick="CancelDelete">Скасувати</button>
-                <button class="btn-modern" style="background:var(--danger-red);color:white" @onclick="ExecuteDelete"><i class="bi bi-trash"></i> Видалити</button>
+                <button class="btn-modern" style="background:var(--danger-red);color:white" @onclick="ExecuteDelete"><i class="bi @confirmIcon"></i> @confirmButton</button>
             </div>
         </div>
     </div>
 }
+@if (viewEmp != null && viewDetails != null)
+{
+    var ve = viewEmp;
+    var vd = viewDetails;
+    <div class="modal-overlay" @onclick="CloseEmployeeView">
+        <div class="modal-content" style="max-width:820px;width:95%;max-height:88vh;overflow-y:auto" @onclick:stopPropagation="true">
+            <div class="d-flex justify-content-between align-items-start mb-3">
+                <div>
+                    <h4 class="mb-2"><i class="bi bi-person-badge"></i> @ve.FullName</h4>
+                    <span class="badge-modern badge-secondary">@ve.Role</span>
+                    <span class="badge-modern @(ve.IsActive ? "badge-success" : "badge-danger") ms-1">@(ve.IsActive ? "Активний" : "Заблокований")</span>
+                </div>
+                <button class="btn-icon" title="Закрити" @onclick="CloseEmployeeView"><i class="bi bi-x-lg"></i></button>
+            </div>
 
+            <h6 class="mt-3">Контакти й обліковий запис</h6>
+            <div class="row g-3">
+                @ViewField("Логін", vd.Login)
+                @ViewField("Телефон", ve.Phone)
+                @ViewField("Email", vd.Email)
+                @ViewField("Адреса", vd.Address, 12)
+            </div>
+
+            <h6 class="mt-4">Паспорт і податки</h6>
+            <div class="row g-3">
+                @ViewField("Тип паспорта", vd.PassportType)
+                @ViewField("Номер паспорта", vd.PassportNo)
+                @ViewField("УНЗР", vd.Unzr)
+                @ViewField("РНОКПП (ІПН)", vd.Ipn)
+            </div>
+
+            <h6 class="mt-4">Трудова й навчання</h6>
+            <div class="row g-3">
+                @ViewField("Трудова книжка", string.IsNullOrWhiteSpace(vd.LaborBookNo) ? "" : $"{vd.LaborBookType}: {vd.LaborBookNo}")
+                @ViewField("Диплом (серія, номер)", vd.DiplomaNo)
+                @ViewField("Заклад", vd.EducationPlace)
+                @ViewField("Рік закінчення", vd.EducationYear)
+            </div>
+
+            <h6 class="mt-4">Медичні й водійські</h6>
+            <div class="row g-3">
+                @ViewField("Номер медкнижки", vd.MedNo)
+                <div class="col-md-4">
+                    <div class="form-label-modern">Медкнижка дійсна до</div>
+                    <span class="doc-status @GetDocStatus(ve.MedicalCertExpiry)"><i class="bi @GetDocIcon(ve.MedicalCertExpiry)"></i> @(string.IsNullOrEmpty(ve.MedicalCertExpiry) ? "—" : ve.MedicalCertExpiry)</span>
+                </div>
+                @ViewField("Водійське посвідчення", vd.DriverLicenseNo)
+                @ViewField("Категорії", ve.LicenseCategory)
+                <div class="col-md-4">
+                    <div class="form-label-modern">Посвідчення дійсне до</div>
+                    <span class="doc-status @GetDocStatus(vd.LicenseExpiry)"><i class="bi @GetDocIcon(vd.LicenseExpiry)"></i> @(string.IsNullOrEmpty(vd.LicenseExpiry) ? "—" : vd.LicenseExpiry)</span>
+                </div>
+            </div>
+
+            <h6 class="mt-4">Військові документи</h6>
+            <div class="row g-3">
+                @ViewField("Військовий документ", vd.MilitaryDocNo)
+                @ViewField("ВУС", vd.Vus)
+                @ViewField("Звання", vd.MilitaryRank)
+            </div>
+
+            <div class="d-flex gap-2 justify-content-end mt-4">
+                <button class="btn-modern" style="background:var(--bg-input);color:var(--text-primary);border:1px solid var(--border-color)" @onclick="CloseEmployeeView">Закрити</button>
+                <button class="btn-modern btn-add" @onclick="EditFromView"><i class="bi bi-pencil"></i> Редагувати</button>
+            </div>
+        </div>
+    </div>
+}
 @code {
     private string vehTab = "main";
     private string empTab = "main";
@@ -654,11 +787,38 @@ else
     private bool showDeleteModal;
     private string deleteTargetName = "";
     private Action? deleteAction;
+    private string confirmTitle = "Підтвердження видалення";
+    private string confirmVerb = "видалити";
+    private string confirmNote = "Цю дію неможливо скасувати.";
+    private string confirmButton = "Видалити";
+    private string confirmIcon = "bi-trash";
+    private string confirmDone = "";
+    private List<TransportIn.Data.Entities.Notification> notifications = new();
+
+    private async Task LoadNotifications()
+    {
+        var userId = AuthService.CurrentUser?.Id;
+
+        if (userId == null)
+            return;
+
+        notifications = await NotificationService.GetForUserAsync(userId.Value);
+    }
 
     // ===== ДОРОЖНІ ПОДІЇ =====
-    private class RoadEventVM { public string Type = "ДТП"; public string Location = ""; public string Time = DateTime.Now.ToString("HH:mm"); }
-    private List<RoadEventVM> roadEvents = new();
-    private RoadEventVM newRoadEvent = new();
+    private List<RoadEvent> roadEvents = new();
+
+    private RoadEvent newRoadEvent = new()
+    {
+        EventType = "ДТП",
+        Title = "",
+        Description = "",
+        Address = "",
+        Severity = "Середня",
+        StartedAt = DateTime.UtcNow,
+        IsActive = true
+    };
+
     private bool roadEventError;
 
     private class VehicleForm
@@ -678,6 +838,7 @@ else
         public string LaborBookType = "Паперова"; public string LaborBookNo = ""; public string DiplomaNo = ""; public string EducationPlace = ""; public string EducationYear = "";
         public string MedNo = ""; public string MedExpiry = ""; public string DriverLicenseNo = ""; public string LicenseCategory = ""; public string LicenseExpiry = "";
         public string MilitaryDocNo = ""; public string Vus = ""; public string MilitaryRank = "";
+        public string Address = "";
     }
 
     private VehicleForm newVehicle = new();
@@ -685,6 +846,7 @@ else
     private TransportIn.Services.ExpertRule newRule = new() { Priority = "Високий" };
     private Dictionary<string, string> vehErrors = new();
     private Dictionary<string, string> empErrors = new();
+    private string empSaveError = "";
     private Dictionary<string, string> ruleErrors = new();
 
     // Усі формати допускають необов'язковий пробіл і кирилицю/латиницю (після нормалізації)
@@ -702,40 +864,43 @@ else
     private static readonly Regex RxDriverLic = new(@"^[A-Z]{3}\s?\d{6}$");
 
     private static readonly Dictionary<string, string> VehTabOf = new()
-        {
-            ["BrandModel"] = "main",
-            ["LicensePlate"] = "main",
-            ["VinCode"] = "main",
-            ["CapacityTons"] = "dims",
-            ["VolumeM3"] = "dims",
-            ["TechPassport"] = "docs",
-            ["TechInspectDate"] = "docs"
-        };
+    {
+        ["BrandModel"] = "main",
+        ["LicensePlate"] = "main",
+        ["VinCode"] = "main",
+        ["CapacityTons"] = "dims",
+        ["VolumeM3"] = "dims",
+        ["TechPassport"] = "docs",
+        ["TechInspectDate"] = "docs"
+    };
     private static readonly Dictionary<string, string> EmpTabOf = new()
-        {
-            ["LastName"] = "main",
-            ["FirstName"] = "main",
-            ["Login"] = "main",
-            ["Password"] = "main",
-            ["Phone"] = "main",
-            ["Email"] = "main",
-            ["PassportNo"] = "passport",
-            ["Unzr"] = "passport",
-            ["Ipn"] = "passport",
-            ["LaborBookNo"] = "labor",
-            ["DiplomaNo"] = "labor",
-            ["MedNo"] = "medical",
-            ["MedExpiry"] = "medical",
-            ["DriverLicenseNo"] = "medical",
-            ["LicenseCategory"] = "medical",
-            ["LicenseExpiry"] = "medical"
-        };
+    {
+        ["Address"] = "main",
+        ["LastName"] = "main",
+        ["FirstName"] = "main",
+        ["Login"] = "main",
+        ["Password"] = "main",
+        ["Phone"] = "main",
+        ["Email"] = "main",
+        ["PassportNo"] = "passport",
+        ["Unzr"] = "passport",
+        ["Ipn"] = "passport",
+        ["LaborBookNo"] = "labor",
+        ["DiplomaNo"] = "labor",
+        ["MedNo"] = "medical",
+        ["MedExpiry"] = "medical",
+        ["DriverLicenseNo"] = "medical",
+        ["LicenseCategory"] = "medical",
+        ["LicenseExpiry"] = "medical"
+    };
+    private static readonly Regex RxAddress = new(@"^(?=.*\p{L})(?=.*\d).{3,}$");
     private static readonly string[] VehTabOrder = { "main", "dims", "docs" };
     private static readonly string[] EmpTabOrder = { "main", "passport", "labor", "medical", "military" };
 
-    protected override void OnInitialized()
+    protected override async Task OnInitializedAsync()
     {
         var userRole = AuthService.CurrentUser?.Role;
+
         if (userRole != TransportIn.Models.UserRole.Admin)
         {
             Navigation.NavigateTo(GetRedirectPath(userRole));
@@ -747,8 +912,25 @@ else
         ExpertRulesService.OnChange += OnStateChanged;
         EmployeeService.OnChange += OnStateChanged;
         ReportService.OnChange += OnStateChanged;
-        LoadDriverMessages();
+
+        // Кожне завантаження виконується окремо: збій одного (наприклад, схема БД не збігається з кодом)
+        // не повинен «вимикати» всю сторінку, інакше жодна кнопка не працює.
+        var errors = new List<string>();
+
+        try { LoadDriverMessages(); }
+        catch (Exception ex) { errors.Add("Повідомлення водіїв: " + ex.Message); }
+
+        try { await LoadNotifications(); }
+        catch (Exception ex) { errors.Add("Сповіщення: " + ex.Message); }
+
+        try { await LoadRoadEvents(); }
+        catch (Exception ex) { errors.Add("Дорожні події: " + ex.Message); }
+
+        if (errors.Count > 0)
+            SetFlash(string.Join(" | ", errors), true);
     }
+
+    // ===== Повідомлення водіїв (ДТП / дорога) =====
     private List<TransportIn.Services.DriverReportItem> driverMessages = new();
     private TransportIn.Services.DriverReportItem? openedDriverMessage;
     private Dictionary<int, List<(string Text, DateTime At)>> adminReplies = new();
@@ -790,7 +972,9 @@ else
 
     private void OnStateChanged() => InvokeAsync(() =>
     {
-        LoadDriverMessages();
+        try { LoadDriverMessages(); }
+        catch (Exception ex) { SetFlash("Повідомлення водіїв: " + ex.Message, true); }
+
         StateHasChanged();
     });
 
@@ -807,21 +991,21 @@ else
 
     // ===== НОРМАЛІЗАЦІЯ ВВОДУ =====
     private static readonly Dictionary<char, char> Lookalike = new()
-        {
-            ['А'] = 'A',
-            ['В'] = 'B',
-            ['Е'] = 'E',
-            ['К'] = 'K',
-            ['М'] = 'M',
-            ['Н'] = 'H',
-            ['О'] = 'O',
-            ['Р'] = 'P',
-            ['С'] = 'C',
-            ['Т'] = 'T',
-            ['У'] = 'Y',
-            ['Х'] = 'X',
-            ['І'] = 'I'
-        };
+    {
+        ['А'] = 'A',
+        ['В'] = 'B',
+        ['Е'] = 'E',
+        ['К'] = 'K',
+        ['М'] = 'M',
+        ['Н'] = 'H',
+        ['О'] = 'O',
+        ['Р'] = 'P',
+        ['С'] = 'C',
+        ['Т'] = 'T',
+        ['У'] = 'Y',
+        ['Х'] = 'X',
+        ['І'] = 'I'
+    };
     // Кирилиця, схожа на латиницю → латиниця, верхній регістр
     private static string NormLatin(string? s)
     {
@@ -847,22 +1031,34 @@ else
     }
 
     // ===== МОДАЛЬНЕ ВІКНО =====
-    private void ConfirmDelete(string name, Action action)
+    private void ConfirmDelete(string name, Action action) =>
+    ConfirmAction(name, action, "Підтвердження видалення", "видалити",
+        "Цю дію неможливо скасувати.", "Видалити", "bi-trash", "");
+
+    private void ConfirmAction(string name, Action action, string title, string verb,
+        string note, string button, string icon, string done)
     {
         deleteTargetName = name;
         deleteAction = action;
+        confirmTitle = title; confirmVerb = verb; confirmNote = note;
+        confirmButton = button; confirmIcon = icon; confirmDone = done;
         showDeleteModal = true;
     }
+
     private void CancelDelete() { showDeleteModal = false; deleteAction = null; deleteTargetName = ""; }
+
     private void ExecuteDelete()
     {
         var name = deleteTargetName;
+        flashErr = false;
         try
         {
             deleteAction?.Invoke();
-            SetFlash($"«{name}» видалено.");
+            // Не перезаписуємо повідомлення про помилку, яке вже встановила сама дія
+            if (!flashErr)
+                SetFlash(string.IsNullOrEmpty(confirmDone) ? $"«{name}» видалено." : confirmDone);
         }
-        catch (Exception ex) { SetFlash("Не вдалося видалити: " + ex.Message, true); }
+        catch (Exception ex) { SetFlash("Не вдалося виконати: " + ex.Message, true); }
         CancelDelete();
     }
     private void ChangeVehicleStatus(TransportIn.Models.Vehicle veh, string? status)
@@ -887,20 +1083,109 @@ else
     }
     private void DeleteEmployee(int id)
     {
-        EmployeeService.DeleteEmployee(id);
-        if (editingEmployeeId == id) CancelEmployeeEdit();
+        try
+        {
+            EmployeeService.DeleteEmployee(id);
+
+            if (editingEmployeeId == id)
+                CancelEmployeeEdit();
+
+            SetFlash("Працівника успішно видалено.");
+        }
+        catch (Exception ex)
+        {
+            SetFlash(ex.Message, true);
+        }
     }
 
     // ===== ДОРОЖНІ ПОДІЇ =====
-    private void OnRoadEventKey(KeyboardEventArgs e) { if (e.Key == "Enter") AddRoadEvent(); }
-    private void AddRoadEvent()
+
+    private async Task LoadRoadEvents()
     {
-        if (string.IsNullOrWhiteSpace(newRoadEvent.Location)) { roadEventError = true; return; }
-        roadEventError = false;
-        roadEvents.Insert(0, new RoadEventVM { Type = newRoadEvent.Type, Location = newRoadEvent.Location.Trim(), Time = DateTime.Now.ToString("HH:mm") });
-        newRoadEvent = new RoadEventVM();
+        roadEvents = await RoadEventService.GetAllAsync();
     }
 
+    private async Task OnRoadEventKey(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter")
+            await AddRoadEvent();
+    }
+
+    private async Task AddRoadEvent()
+    {
+        SetFlash("Натиснуто кнопку додавання.");
+
+        try
+        {
+            if (string.IsNullOrWhiteSpace(newRoadEvent.Address))
+            {
+                roadEventError = true;
+                SetFlash("Введіть місце події.", true);
+                return;
+            }
+
+            roadEventError = false;
+
+            newRoadEvent.Title = newRoadEvent.EventType;
+            newRoadEvent.Description = "Тестова дорожня подія";
+            newRoadEvent.Severity = "Середня";
+            newRoadEvent.StartedAt = DateTime.UtcNow;
+            newRoadEvent.IsActive = true;
+
+            await RoadEventService.AddAsync(newRoadEvent);
+
+            roadEvents = await RoadEventService.GetAllAsync();
+
+            newRoadEvent = new RoadEvent
+            {
+                EventType = "ДТП",
+                Title = "",
+                Description = "",
+                Address = "",
+                Severity = "Середня",
+                StartedAt = DateTime.UtcNow,
+                IsActive = true
+            };
+
+            SetFlash("Подію успішно додано до бази даних!");
+        }
+        catch (Exception ex)
+        {
+            SetFlash("Помилка: " + ex.ToString(), true);
+        }
+    }
+
+    private async Task DeleteRoadEvent(int id)
+    {
+        try
+        {
+            await RoadEventService.DeleteAsync(id);
+            await LoadRoadEvents();
+            SetFlash("Дорожню подію видалено.");
+        }
+        catch (Exception ex)
+        {
+            SetFlash("Помилка видалення: " + ex.Message, true);
+        }
+    }
+
+    private async Task ClearRoadEvents()
+    {
+        try
+        {
+            foreach (var ev in roadEvents.ToList())
+            {
+                await RoadEventService.DeleteAsync(ev.Id);
+            }
+
+            await LoadRoadEvents();
+            SetFlash("Усі дорожні події видалено.");
+        }
+        catch (Exception ex)
+        {
+            SetFlash("Помилка очищення: " + ex.Message, true);
+        }
+    }
     // ===== ВАЛІДАЦІЯ: хелпери для розмітки =====
     private string VehErr(string k) => vehErrors.ContainsKey(k) ? "is-invalid" : "";
     private string EmpErr(string k) => empErrors.ContainsKey(k) ? "is-invalid" : "";
@@ -973,31 +1258,36 @@ else
         {
             if (editingVehicleId != null)
             {
-                var v = FleetService.GetAllVehicles().FirstOrDefault(x => x.Id == editingVehicleId);
-                if (v == null) { SetFlash("ТЗ більше не існує.", true); CancelVehicleEdit(); return; }
-                v.BrandModel = newVehicle.BrandModel.Trim();
-                v.LicensePlate = formattedPlate;
-                v.VinCode = vin;
-                v.BodyType = newVehicle.BodyType;
-                v.CapacityTons = newVehicle.CapacityTons;
-                v.VolumeM3 = newVehicle.VolumeM3;
-                v.HasRefrigerator = hasFridge;
-                v.AssignedDriver = newVehicle.AssignedDriver ?? "";
-                SetFlash($"ТЗ {formattedPlate} оновлено.");
+                var vehicle = new TransportIn.Models.Vehicle
+                {
+                    Id = editingVehicleId.Value,
+                    BrandModel = newVehicle.BrandModel.Trim(),
+                    LicensePlate = formattedPlate,
+                    VinCode = vin,
+                    BodyType = newVehicle.BodyType,
+                    CapacityTons = newVehicle.CapacityTons,
+                    VolumeM3 = newVehicle.VolumeM3,
+                    HasRefrigerator = hasFridge,
+                    AssignedDriver = newVehicle.AssignedDriver ?? ""
+                };
+
+                FleetService.UpdateVehicle(vehicle);
+
+                SetFlash($"ТЗ {formattedPlate} успішно оновлено.");
             }
             else
             {
                 FleetService.AddVehicle(new TransportIn.Models.Vehicle
-                    {
-                        BrandModel = newVehicle.BrandModel.Trim(),
-                        LicensePlate = formattedPlate,
-                        VinCode = vin,
-                        BodyType = newVehicle.BodyType,
-                        CapacityTons = newVehicle.CapacityTons,
-                        VolumeM3 = newVehicle.VolumeM3,
-                        HasRefrigerator = hasFridge,
-                        AssignedDriver = newVehicle.AssignedDriver ?? ""
-                    });
+                {
+                    BrandModel = newVehicle.BrandModel.Trim(),
+                    LicensePlate = formattedPlate,
+                    VinCode = vin,
+                    BodyType = newVehicle.BodyType,
+                    CapacityTons = newVehicle.CapacityTons,
+                    VolumeM3 = newVehicle.VolumeM3,
+                    HasRefrigerator = hasFridge,
+                    AssignedDriver = newVehicle.AssignedDriver ?? ""
+                });
                 SetFlash($"ТЗ {formattedPlate} додано.");
             }
         }
@@ -1011,16 +1301,16 @@ else
         vehErrors.Clear();
         editingVehicleId = v.Id;
         newVehicle = new VehicleForm
-            {
-                BrandModel = v.BrandModel ?? "",
-                LicensePlate = v.LicensePlate ?? "",
-                VinCode = v.VinCode ?? "",
-                BodyType = v.BodyType ?? "Тент",
-                CapacityTons = v.CapacityTons,
-                VolumeM3 = v.VolumeM3,
-                HasRefrigerator = v.HasRefrigerator,
-                AssignedDriver = v.AssignedDriver ?? ""
-            };
+        {
+            BrandModel = v.BrandModel ?? "",
+            LicensePlate = v.LicensePlate ?? "",
+            VinCode = v.VinCode ?? "",
+            BodyType = v.BodyType ?? "Тент",
+            CapacityTons = v.CapacityTons,
+            VolumeM3 = v.VolumeM3,
+            HasRefrigerator = v.HasRefrigerator,
+            AssignedDriver = v.AssignedDriver ?? ""
+        };
         vehTab = "main";
     }
 
@@ -1035,6 +1325,7 @@ else
     // ===== ПРАЦІВНИКИ =====
     private void SaveEmployee()
     {
+        empSaveError = "";
         empErrors.Clear();
         bool isNew = editingEmployeeId == null;
 
@@ -1057,7 +1348,7 @@ else
         Check("Password", newEmp.Password, s => s.Length >= 6, "Мінімум 6 символів", isNew);
         Check("Phone", phone, s => RxPhone.IsMatch(s), "Телефон: 10 цифр, починається з 0", true);
         Check("Email", newEmp.Email, s => RxEmail.IsMatch(s.Trim()), "Невірний email", isNew);
-
+                Check("Address", newEmp.Address, s => RxAddress.IsMatch(s.Trim()), "Формат: вулиця номер, напр. Хрещатик 1", isNew);
         if (newEmp.PassportType == "Книжка")
             Check("PassportNo", passport, s => RxPassBook.IsMatch(s), "2 літери + 6 цифр", isNew);
         else
@@ -1075,7 +1366,7 @@ else
         Check("LicenseExpiry", newEmp.LicenseExpiry, s => ValidDate(s), "Формат: ДД.ММ.РРРР", false);
 
         if (!empErrors.ContainsKey("Phone") &&
-            EmployeeService.GetAllEmployees().Any(e => e.Id != editingEmployeeId && e.Phone == phone))
+        EmployeeService.GetAllEmployees(true).Any(e => e.Id != editingEmployeeId && e.Phone == phone))
             empErrors["Phone"] = "Співробітник з таким телефоном вже існує!";
 
         if (empErrors.Count > 0)
@@ -1085,57 +1376,159 @@ else
         }
 
         var fullName = $"{newEmp.LastName.Trim()} {newEmp.FirstName.Trim()} {newEmp.MiddleName?.Trim()}".Trim();
-
+        var details = new TransportIn.Services.EmployeeDetails
+        {
+            LastName = newEmp.LastName.Trim(),
+            FirstName = newEmp.FirstName.Trim(),
+            MiddleName = newEmp.MiddleName?.Trim() ?? "",
+            Email = newEmp.Email?.Trim() ?? "",
+            PassportType = newEmp.PassportType,
+            PassportNo = passport,
+            Unzr = newEmp.Unzr?.Trim() ?? "",
+            Ipn = newEmp.Ipn?.Trim() ?? "",
+            LaborBookType = newEmp.LaborBookType,
+            LaborBookNo = labor,
+            DiplomaNo = diploma,
+            EducationPlace = newEmp.EducationPlace?.Trim() ?? "",
+            EducationYear = newEmp.EducationYear?.Trim() ?? "",
+            MedNo = newEmp.MedNo?.Trim() ?? "",
+            DriverLicenseNo = driverLic,
+            LicenseExpiry = newEmp.LicenseExpiry?.Trim() ?? "",
+            MilitaryDocNo = newEmp.MilitaryDocNo?.Trim() ?? "",
+            Vus = newEmp.Vus?.Trim() ?? "",
+            MilitaryRank = newEmp.MilitaryRank?.Trim() ?? "",
+                        Address = newEmp.Address?.Trim() ?? ""
+        };
         try
         {
             if (editingEmployeeId != null)
             {
-                var e = EmployeeService.GetAllEmployees().FirstOrDefault(x => x.Id == editingEmployeeId);
-                if (e == null) { SetFlash("Працівника більше не існує.", true); CancelEmployeeEdit(); return; }
-                e.FullName = fullName;
-                e.Role = newEmp.Role;
-                e.Phone = phone;
-                e.LicenseCategory = newEmp.LicenseCategory?.Trim() ?? "";
-                e.MedicalCertExpiry = newEmp.MedExpiry.Trim();
-                SetFlash($"Дані «{fullName}» оновлено.");
+                EmployeeService.UpdateEmployee(
+    editingEmployeeId.Value,
+    fullName,
+    newEmp.Role,
+    phone,
+    newEmp.LicenseCategory?.Trim() ?? "",
+    newEmp.MedExpiry.Trim(),
+    newEmp.Login.Trim(),
+    newEmp.Password,
+    details
+);
+
+                SetFlash($"Дані «{fullName}» успішно оновлено.");
             }
             else
             {
                 EmployeeService.AddEmployee(new TransportIn.Services.Employee
-                    {
-                        FullName = fullName,
-                        Role = newEmp.Role,
-                        Phone = phone,
-                        LicenseCategory = newEmp.LicenseCategory?.Trim() ?? "",
-                        MedicalCertExpiry = newEmp.MedExpiry.Trim(),
+                {
+                    FullName = fullName,
+                    Role = newEmp.Role,
+                    Phone = phone,
+                    LicenseCategory = newEmp.LicenseCategory?.Trim() ?? "",
+                    MedicalCertExpiry = newEmp.MedExpiry.Trim(),
                     IsActive = true,
                     Login = newEmp.Login.Trim(),
                     Password = newEmp.Password,
                     Email = newEmp.Email.Trim()
-                    });
+                }, details);
                 SetFlash($"Працівника «{fullName}» додано.");
             }
         }
-        catch (Exception ex) { SetFlash("Не вдалося зберегти працівника: " + ex.Message, true); return; }
+        catch (Exception ex) { ShowEmployeeSaveError(ex.Message); return; }
 
         CancelEmployeeEdit();
     }
+    // Помилки збереження (дублікати тощо): показуємо біля поля, відкриваємо потрібну вкладку й дублюємо під кнопкою
+    private void ShowEmployeeSaveError(string message)
+    {
+        string? key =
+            message.Contains("Логін") ? "Login" :
+            message.Contains("поштою") ? "Email" :
+            message.Contains("ІПН") ? "Ipn" :
+            message.Contains("паспорта") ? "PassportNo" :
+            message.Contains("водійським") ? "DriverLicenseNo" : null;
+
+        if (key != null)
+        {
+            empErrors[key] = message;
+            empTab = EmpTabOf.GetValueOrDefault(key, "main");
+        }
+
+        empSaveError = message;
+        SetFlash("Не вдалося зберегти працівника: " + message, true);
+    }
+
+    // ===== ПЕРЕГЛЯД ПРАЦІВНИКА =====
+    private TransportIn.Services.Employee? viewEmp;
+    private TransportIn.Services.EmployeeDetails? viewDetails;
+
+    private void OpenEmployeeView(TransportIn.Services.Employee e)
+    {
+        viewEmp = e;
+        viewDetails = EmployeeService.GetEmployeeDetails(e.Id);
+    }
+
+    private void CloseEmployeeView() { viewEmp = null; viewDetails = null; }
+
+    private void EditFromView()
+    {
+        var e = viewEmp;
+        CloseEmployeeView();
+        if (e != null) EditEmployee(e);
+    }
+
+    private static RenderFragment ViewField(string label, string? value, int cols = 4) => builder =>
+    {
+        builder.OpenElement(0, "div");
+        builder.AddAttribute(1, "class", $"col-md-{cols}");
+        builder.OpenElement(2, "div");
+        builder.AddAttribute(3, "class", "form-label-modern");
+        builder.AddContent(4, label);
+        builder.CloseElement();
+        builder.OpenElement(5, "div");
+        builder.AddAttribute(6, "style", "color:var(--text-primary);font-weight:500");
+        builder.AddContent(7, string.IsNullOrWhiteSpace(value) ? "—" : value);
+        builder.CloseElement();
+        builder.CloseElement();
+    };
 
     private void EditEmployee(TransportIn.Services.Employee e)
     {
         empErrors.Clear();
         editingEmployeeId = e.Id;
+
+        var d = EmployeeService.GetEmployeeDetails(e.Id);
         var parts = (e.FullName ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries);
+
         newEmp = new EmployeeForm
-            {
-                LastName = parts.Length > 0 ? parts[0] : "",
-                FirstName = parts.Length > 1 ? parts[1] : "",
-                MiddleName = parts.Length > 2 ? string.Join(" ", parts.Skip(2)) : "",
-                Role = e.Role ?? "Водій",
-                Phone = e.Phone ?? "",
-                LicenseCategory = e.LicenseCategory ?? "",
-                MedExpiry = e.MedicalCertExpiry ?? ""
-            };
+        {
+            // Для старих записів без окремих полів ПІБ беремо з повного імені
+            LastName = !string.IsNullOrEmpty(d.LastName) ? d.LastName : (parts.Length > 0 ? parts[0] : ""),
+            FirstName = !string.IsNullOrEmpty(d.FirstName) ? d.FirstName : (parts.Length > 1 ? parts[1] : ""),
+            MiddleName = !string.IsNullOrEmpty(d.MiddleName) ? d.MiddleName : (parts.Length > 2 ? string.Join(" ", parts.Skip(2)) : ""),
+            Role = e.Role ?? "Водій",
+            Login = d.Login,
+            Phone = e.Phone ?? "",
+            Email = d.Email,
+            PassportType = d.PassportType,
+            PassportNo = d.PassportNo,
+            Unzr = d.Unzr,
+            Ipn = d.Ipn,
+            LaborBookType = d.LaborBookType,
+            LaborBookNo = d.LaborBookNo,
+            DiplomaNo = d.DiplomaNo,
+            EducationPlace = d.EducationPlace,
+            EducationYear = d.EducationYear,
+            MedNo = d.MedNo,
+            MedExpiry = e.MedicalCertExpiry ?? "",
+            DriverLicenseNo = d.DriverLicenseNo,
+            LicenseCategory = e.LicenseCategory ?? "",
+            LicenseExpiry = d.LicenseExpiry,
+            MilitaryDocNo = d.MilitaryDocNo,
+            Vus = d.Vus,
+            MilitaryRank = d.MilitaryRank,
+            Address = d.Address
+        };
         empTab = "main";
     }
 
@@ -1149,9 +1542,27 @@ else
 
     private void ToggleBlock(TransportIn.Services.Employee e)
     {
-        if (IsSelf(e)) return;
-        e.IsActive = !e.IsActive;
-        SetFlash(e.IsActive ? $"«{e.FullName}» розблоковано." : $"«{e.FullName}» заблоковано.");
+        if (IsSelf(e))
+            return;
+
+        if (e.IsActive)
+        {
+            ConfirmAction(e.FullName, () => EmployeeService.BlockEmployee(e.Id),
+                "Підтвердження блокування", "заблокувати",
+                "Працівник не зможе входити в систему. Дані й історія збережуться, розблокувати можна будь-коли.",
+                "Заблокувати", "bi-lock", $"«{e.FullName}» заблоковано.");
+            return;
+        }
+
+        try
+        {
+            EmployeeService.ActivateEmployee(e.Id);
+            SetFlash($"«{e.FullName}» розблоковано.");
+        }
+        catch (Exception ex)
+        {
+            SetFlash("Помилка зміни статусу: " + ex.Message, true);
+        }
     }
 
     private string GetDocStatus(string? dateStr)
@@ -1188,15 +1599,15 @@ else
             {
                 if (IsVehicleDuplicate(s.Item2, s.Item3, null)) continue;
                 FleetService.AddVehicle(new TransportIn.Models.Vehicle
-                    {
-                        BrandModel = s.Item1,
-                        LicensePlate = s.Item2,
-                        VinCode = s.Item3,
-                        BodyType = s.Item4,
-                        CapacityTons = s.Item5,
-                        VolumeM3 = s.Item6,
-                        HasRefrigerator = s.Item7
-                    });
+                {
+                    BrandModel = s.Item1,
+                    LicensePlate = s.Item2,
+                    VinCode = s.Item3,
+                    BodyType = s.Item4,
+                    CapacityTons = s.Item5,
+                    VolumeM3 = s.Item6,
+                    HasRefrigerator = s.Item7
+                });
             }
 
             if (!EmployeeService.GetAllEmployees().Any(e => e.Role == "Водій"))
@@ -1204,14 +1615,14 @@ else
                 var drivers = new[] { ("Коваленко І. П.", "0501111111"), ("Бондар В. М.", "0502222222"), ("Шевченко О. О.", "0503333333") };
                 foreach (var d in drivers)
                     EmployeeService.AddEmployee(new TransportIn.Services.Employee
-                        {
-                            FullName = d.Item1,
-                            Role = "Водій",
-                            Phone = d.Item2,
-                            LicenseCategory = "C, CE",
-                            MedicalCertExpiry = "31.12.2027",
-                            IsActive = true
-                        });
+                    {
+                        FullName = d.Item1,
+                        Role = "Водій",
+                        Phone = d.Item2,
+                        LicenseCategory = "C, CE",
+                        MedicalCertExpiry = "31.12.2027",
+                        IsActive = true
+                    });
             }
             SetFlash("Тестові дані додано.");
         }

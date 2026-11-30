@@ -28,12 +28,12 @@
             {
                 <a class="nav-link @(IsActive("/driver-dashboard") ? "active" : "")" href="/driver-dashboard"><i class="bi bi-person-badge-fill"></i> Водій</a>
             }
-            <a class="nav-link @(IsActive("/map-monitor") ? "active" : "")" href="/map-monitor"><i class="bi bi-map"></i> Карта моніторингу</a>
+
             @if (AuthService.CurrentUser?.Role != TransportIn.Models.UserRole.Driver)
             {
                 <a class="nav-link @(IsActive("/history") ? "active" : "")" href="/history"><i class="bi bi-clock-history"></i> Історія</a>
             }
-            <a class="nav-link @(IsActive("/counter") ? "active" : "")" href="/counter"><i class="bi bi-graph-up-arrow"></i> Аналітика</a>
+
         </nav>
     </aside>
 
@@ -257,7 +257,17 @@
                                 <h5><span class="header-icon blue"><i class="bi bi-map"></i></span> Мій маршрут</h5>
                             </div>
                             <div class="card-body-custom p-0">
-                                <div @ref="mapEl" style="height:340px;width:100%"></div>
+                                <div style="position:relative">
+                                    <div @ref="mapEl" style="height:560px;width:100%"></div>
+                                    @if (EmergencyService.CurrentEmergency == "Повітряна тривога")
+                                    {
+                                        <div style="position:absolute;inset:0;z-index:500;pointer-events:none;background:rgba(220,38,38,.18);box-shadow:inset 0 0 0 4px rgba(220,38,38,.9), inset 0 0 60px rgba(220,38,38,.55)"></div>
+                                        <div style="position:absolute;top:10px;left:50px;z-index:1000;background:rgba(220,38,38,.95);color:#fff;padding:.3rem .7rem;border-radius:8px;font-size:.8rem;font-weight:600">
+                                            <i class="bi bi-exclamation-triangle-fill me-1"></i> ТРИВОГА
+                                        </div>
+                                    }
+                                </div>
+
                                 @if (!string.IsNullOrEmpty(mapMessage))
                                 {
                                     <div class="p-2" style="background:rgba(245,158,11,.1);border-top:1px solid rgba(245,158,11,.3);color:#fbbf24;font-size:.82rem">
@@ -308,6 +318,12 @@
                                 <button class="btn-modern w-100" style="background:var(--danger-red);color:white;height:44px" @onclick="SendProblemReport">
                                     <i class="bi bi-send"></i> Надіслати диспетчеру
                                 </button>
+                                @if (!string.IsNullOrEmpty(problemSendError))
+                                {
+                                    <div class="alert alert-danger">
+                                        @problemSendError
+                                    </div>
+                                }
                             </div>
                         </div>
                     </div>
@@ -384,6 +400,7 @@
     private void OnEmergencyChanged()
     {
         CheckThreatBlock();
+        mapDirty = true;           // змінились мости: карту треба перемалювати з новим маршрутом
         InvokeAsync(StateHasChanged);
     }
 
@@ -531,18 +548,31 @@
         StateHasChanged();
     }
 
+    private string problemSendError = "";
+
     private void SendProblemReport()
     {
         problemErrors.Clear();
-        if (string.IsNullOrWhiteSpace(problemSubject)) problemErrors["Subject"] = "Обов'язкове поле";
-        if (string.IsNullOrWhiteSpace(problemBody) || problemBody.Length < 10) problemErrors["Body"] = "Мінімум 10 символів";
+        problemSendError = "";
+        problemSent = false;
 
-        if (problemErrors.Count > 0) { StateHasChanged(); return; }
+        if (string.IsNullOrWhiteSpace(problemSubject))
+            problemErrors["Subject"] = "Обов'язкове поле";
 
-        var driverId = AuthService.CurrentUser?.EmployeeId;
-        if (driverId == null || !ReportService.Send(driverId.Value, currentOrder?.Id, problemCategory, problemSubject, problemBody))
+        if (string.IsNullOrWhiteSpace(problemBody) || problemBody.Length < 10)
+            problemErrors["Body"] = "Мінімум 10 символів";
+
+        if (problemErrors.Count > 0)
         {
-            problemErrors["Body"] = "Не вдалося надіслати повідомлення. Спробуйте ще раз.";
+            StateHasChanged();
+            return;
+        }
+
+        // Повідомлення зберігається в DriverReports: його бачить менеджер або адмін залежно від типу
+        var driverId = AuthService.CurrentUser?.EmployeeId;
+        if (driverId == null || !ReportService.Send(driverId.Value, currentOrder?.Id, problemCategory, problemSubject.Trim(), problemBody.Trim()))
+        {
+            problemSendError = "Не вдалося надіслати повідомлення. Спробуйте ще раз.";
             StateHasChanged();
             return;
         }
@@ -635,6 +665,10 @@
         public double Min { get; set; }
         public bool Approx { get; set; }
         public bool HasRoute { get; set; }
+        public bool Blocked { get; set; }
+        public string Blocker { get; set; } = "";
+        public bool Rerouted { get; set; }
+        public List<string> Warnings { get; set; } = new();
     }
 
     private class GeoPoint
@@ -700,7 +734,19 @@
             .Select(p => new { id = p.Id, seq = p.Seq, isLoading = p.IsLoading, address = p.Address, status = p.Status, lat = p.Lat, lng = p.Lng })
             .ToList();
 
-        var result = await mapModule.InvokeAsync<MapResult?>("showRoute", points, currentOrder.CompletedPoints);
+        // Заборони для маршруту: закриті мости та червоні зони загроз (ті самі, що бачить адмін)
+        var allZones = EmergencyService.GetZones();
+        var blocks = EmergencyService.GetClosedBridges()
+            .Select(b => new { lat = b.Lat, lng = b.Lng, radius = TransportIn.Services.EmergencyService.BridgeRadius, kind = "bridge", name = b.Name })
+            .Concat(allZones.Where(z => z.Level == "danger")
+                .Select(z => new { lat = z.Lat, lng = z.Lng, radius = z.Radius, kind = "zone", name = z.Title }))
+            .ToList();
+        var vias = EmergencyService.GetOpenBridges().Select(b => new[] { b.Lat, b.Lng }).ToList();
+        var zonesPayload = allZones
+            .Select(z => new { lat = z.Lat, lng = z.Lng, radius = z.Radius, level = z.Level, title = z.Title })
+            .ToList();
+
+        var result = await mapModule.InvokeAsync<MapResult?>("showRoute", points, currentOrder.CompletedPoints, blocks, vias, zonesPayload);
         if (result == null)
             return;
 
@@ -708,14 +754,48 @@
             OrderService.SavePointCoordinates(g.Id, g.Lat, g.Lng);
 
         routeKnown = result.HasRoute;
+        if (result.Approx || result.Missing.Count > 0)
+            ScheduleMapRetry();
         routeApprox = result.Approx;
         routeKm = result.Km;
         routeMin = result.Min;
-        mapMessage = result.Missing.Count > 0
-            ? "Не знайдено на карті: " + string.Join("; ", result.Missing)
-            : "";
+        if (result.Missing.Count > 0)
+            mapMessage = "Не знайдено на карті: " + string.Join("; ", result.Missing);
+        else if (result.Blocked)
+            mapMessage = "Проїзд неможливий: " + result.Blocker + ". Очікуйте вказівок диспетчера.";
+        else if (result.Rerouted)
+            mapMessage = "Маршрут перебудовано: об'їзд закритих мостів і зон загроз."
+                + (result.Warnings.Count > 0 ? " Маршрут проходить через зону обмеження: " + string.Join(", ", result.Warnings) + ", рух сповільнено." : "");
+        else if (result.Warnings.Count > 0)
+            mapMessage = "Маршрут проходить через зону обмеження: " + string.Join(", ", result.Warnings) + ". Рух сповільнено.";
+        else
+            mapMessage = "";
 
         StateHasChanged();
+    }
+
+    // Сервіс карт був недоступний (лінія прямая або адреси не знайдено): за 20 с пробуємо ще раз
+    private bool mapRetryPending;
+
+    private void ScheduleMapRetry()
+    {
+        if (mapRetryPending) return;
+        mapRetryPending = true;
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(TimeSpan.FromSeconds(20));
+            mapRetryPending = false;
+            if (mapModule == null) return;
+            try
+            {
+                await InvokeAsync(() =>
+                {
+                    mapDirty = true;
+                    StateHasChanged();
+                });
+            }
+            catch { }
+        });
     }
 
     // Орієнтовний час: не швидше за міську межу 50 км/год (ТЗ); при ожеледиці швидкість менша на 40%

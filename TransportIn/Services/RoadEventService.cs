@@ -31,10 +31,11 @@ public class RoadEventService
         await using var db = await _contextFactory.CreateDbContextAsync();
 
         roadEvent.StartedAt = roadEvent.StartedAt == default
-            ? DateTime.Now
-            : roadEvent.StartedAt;
+            ? DateTime.UtcNow
+            : DateTime.SpecifyKind(roadEvent.StartedAt, DateTimeKind.Utc);
 
         db.RoadEvents.Add(roadEvent);
+
         await db.SaveChangesAsync();
 
         OnChange?.Invoke();
@@ -77,7 +78,7 @@ public class RoadEventService
         roadEvent.IsActive = isActive;
 
         if (!isActive && roadEvent.EndedAt == null)
-            roadEvent.EndedAt = DateTime.Now;
+            roadEvent.EndedAt = DateTime.UtcNow;
 
         if (isActive)
             roadEvent.EndedAt = null;

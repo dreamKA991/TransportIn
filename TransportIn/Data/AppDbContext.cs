@@ -209,6 +209,10 @@ public partial class AppDbContext : DbContext
 
         modelBuilder.Entity<Notification>(entity =>
         {
+            entity.HasOne(d => d.User)
+    .WithMany()
+    .HasForeignKey(d => d.UserId)
+    .OnDelete(DeleteBehavior.Cascade);
             entity.HasIndex(e => e.CreatedAt, "IX_Notifications_CreatedAt");
 
             entity.HasIndex(e => e.EmployeeId, "IX_Notifications_EmployeeId");

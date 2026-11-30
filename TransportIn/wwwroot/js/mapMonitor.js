@@ -1,6 +1,7 @@
 ﻿// wwwroot/js/mapMonitor.js
 // Карта моніторингу TransportIn (Leaflet, завантажується динамічно з CDN)
-
+import { routeAvoiding } from './routeAvoid.js';
+export { cancelPending } from './routeAvoid.js';
 const COLORS = { free: '#10b981', moving: '#3b82f6', loading: '#f59e0b', blocked: '#ef4444' };
 const ZONE_COLORS = { danger: '#ef4444', warning: '#f59e0b' };
 
@@ -14,6 +15,8 @@ let vehicleLayer = null;
 let routeLayer = null;
 let zoneLayer = null;
 let pointLayer = null;
+let resizeObs = null;
+let bridgeLayer = null;
 const geoCache = {};
 
 const markers = {};   // id -> { marker, status, visible }
@@ -79,6 +82,7 @@ export async function init(el, dotNetRef) {
     }).addTo(map);
 
     zoneLayer = L.layerGroup().addTo(map);
+    bridgeLayer = L.layerGroup().addTo(map);
     routeLayer = L.layerGroup().addTo(map);
     pointLayer = L.layerGroup().addTo(map);
     vehicleLayer = L.layerGroup().addTo(map);
@@ -88,6 +92,10 @@ export async function init(el, dotNetRef) {
     });
 
     setTimeout(() => map && map.invalidateSize(), 200);
+    // Розмір блоку карти змінюється (панелі, події): перераховуємо плитки
+    if (resizeObs) resizeObs.disconnect();
+    resizeObs = new ResizeObserver(() => map && map.invalidateSize());
+    resizeObs.observe(el);
     return true;
 }
 
@@ -181,7 +189,7 @@ export function setZones(list) {
 
 export function setLayerVisible(name, visible) {
     if (!map) return;
-    const layers = name === 'routes' ? [routeLayer, pointLayer] : name === 'zones' ? [zoneLayer] : [];
+    const layers = name === 'routes' ? [routeLayer, pointLayer] : name === 'zones' ? [zoneLayer, bridgeLayer] : [];
     for (const layer of layers) {
         if (!layer) continue;
         if (visible) map.addLayer(layer); else map.removeLayer(layer);
@@ -205,6 +213,7 @@ export function resetView() {
 
 export function dispose() {
     try { if (map) map.remove(); } catch { }
+    if (resizeObs) { resizeObs.disconnect(); resizeObs = null; }
     map = null; dotNet = null; selectedId = null;
     for (const k of Object.keys(markers)) delete markers[k];
     for (const k of Object.keys(routeLines)) delete routeLines[k];
@@ -252,5 +261,25 @@ export function setPointMarkers(list) {
                 `№${p.orderId} · пункт ${p.seq}: ${p.isLoading ? 'завантаження' : 'розвантаження'}<br>${esc(p.address)}<br>Статус: ${esc(p.status)}`,
                 { direction: 'top', offset: [0, -12] })
             .addTo(pointLayer);
+    }
+
+}
+// Маршрут між двома точками з об'їздом закритих мостів і червоних зон
+export async function getSafeRoute(from, to, blocks, vias) {
+    return await routeAvoiding([from, to], blocks, vias);
+}
+
+// Мости на карті: червоне коло — закритий, зелене — відкритий
+export function setBridges(list) {
+    if (!map || !bridgeLayer) return;
+    bridgeLayer.clearLayers();
+    for (const b of list) {
+        const color = b.closed ? '#ef4444' : '#10b981';
+        L.circle([b.lat, b.lng], {
+            radius: b.radius, color, weight: b.closed ? 3 : 1,
+            fillColor: color, fillOpacity: b.closed ? 0.25 : 0.08,
+            dashArray: b.closed ? null : '4 4'
+        }).bindTooltip(`${b.closed ? '⛔' : '🌉'} ${b.name}${b.closed ? ' — закрито' : ''}`, { sticky: true })
+            .addTo(bridgeLayer);
     }
 }
