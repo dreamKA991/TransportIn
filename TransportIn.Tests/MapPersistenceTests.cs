@@ -1,5 +1,6 @@
 using Bunit;
 using TransportIn.Components.Pages;
+using static TransportIn.Tests.Persistence.FormActions;
 
 namespace TransportIn.Tests.Persistence;
 
@@ -8,7 +9,6 @@ public class MapPersistenceTests(PostgresDatabase database)
 {
     [PostgresFact]
     [Trait("Suite", "Persistence")]
-    [Trait("KnownGap", "true")]
     public async Task MapZone_RemainsVisibleInANewSession()
     {
         const string title = "QA Зона біля складу";
@@ -25,9 +25,21 @@ public class MapPersistenceTests(PostgresDatabase database)
             Assert.Contains("850 м", form.Markup);
         }
 
+        await using (var db = database.CreateDbContext())
+        {
+            var zone = Assert.Single(db.RoadRestrictions.Where(row => row.Description == title));
+            CheckSavedFields(
+                ("тип і рівень зони", zone.RestrictionType == "Зона warning"),
+                ("широта", zone.Latitude == 50.497),
+                ("довгота", zone.Longitude == 30.451),
+                ("закодований радіус", zone.Address == "radius:850"),
+                ("активна зона", zone.IsActive && zone.EndedAt is null));
+        }
+
         using var reopened = database.OpenSession("qa_fixture_admin");
         reopened.JSInterop.SetupModule("./js/mapMonitor.js");
         var map = reopened.RenderComponent<MapMonitor>();
         Assert.Contains(title, map.Markup);
+        Assert.Contains("850 м", map.Markup);
     }
 }

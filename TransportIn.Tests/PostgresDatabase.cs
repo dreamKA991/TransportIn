@@ -9,16 +9,21 @@ namespace TransportIn.Tests.Persistence;
 
 public sealed class PostgresFactAttribute : FactAttribute
 {
-    public PostgresFactAttribute()
+    public PostgresFactAttribute(string? knownGap = null)
     {
         if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(PostgresDatabase.ConnectionVariable)))
             Skip = $"Set {PostgresDatabase.ConnectionVariable} to a local test server.";
+        else if (knownGap is not null &&
+            !string.Equals(Environment.GetEnvironmentVariable(PostgresDatabase.KnownGapsVariable), "true", StringComparison.OrdinalIgnoreCase))
+            Skip = $"Відомий дефект: {knownGap}. Для відтворення встановіть {PostgresDatabase.KnownGapsVariable}=true.";
     }
 }
 
 public sealed class PostgresDatabase : IAsyncLifetime, IDbContextFactory<AppDbContext>
 {
     public const string ConnectionVariable = "TRANSPORTIN_TEST_POSTGRES";
+    internal const string KnownGapsVariable = "TRANSPORTIN_TEST_KNOWN_GAPS";
+    internal const string InitialRoadEventAddress = "QA Початкова дорожня подія";
     internal const string DriverLogin = "qa_fixture_driver";
     internal const string DriverName = "Тестовий Водій";
     private const string TestPassword = "TransportIn-Test-Only-2026!";
@@ -55,13 +60,28 @@ public sealed class PostgresDatabase : IAsyncLifetime, IDbContextFactory<AppDbCo
             db.Users.AddRange(
                 CreateTestUser(db, "qa_fixture_admin", "Адміністратор"),
                 CreateTestUser(db, "qa_fixture_manager", "Менеджер"));
+            db.RoadEvents.Add(new TransportIn.Data.Entities.RoadEvent
+            {
+                Address = InitialRoadEventAddress,
+                EventType = "ДТП",
+                Title = "QA Початкова подія",
+                Description = "Подія для перевірки завантаження панелі",
+                Severity = "Середня",
+                StartedAt = DateTime.UtcNow,
+                IsActive = true
+            });
             await db.SaveChangesAsync();
 
             var driver = new Employee
             {
-                FullName = DriverName, Role = "Водій", Login = DriverLogin, Password = TestPassword,
-                Phone = "0500000901", Email = "driver@example.test",
-                LicenseCategory = "C", MedicalCertExpiry = "01.12.2030"
+                FullName = DriverName,
+                Role = "Водій",
+                Login = DriverLogin,
+                Password = TestPassword,
+                Phone = "0500000901",
+                Email = "driver@example.test",
+                LicenseCategory = "C",
+                MedicalCertExpiry = "01.12.2030"
             };
             new EmployeeService(this).AddEmployee(driver);
         }
@@ -81,12 +101,15 @@ public sealed class PostgresDatabase : IAsyncLifetime, IDbContextFactory<AppDbCo
         ui.JSInterop.Mode = JSRuntimeMode.Loose;
         ui.Services.AddSingleton<IDbContextFactory<AppDbContext>>(this);
         ui.Services.AddScoped<AuthService>();
-        ui.Services.AddScoped<FleetService>();
+        ui.Services.AddSingleton<FleetService>();
         ui.Services.AddScoped<ExpertRulesService>();
         ui.Services.AddScoped<RoadEventService>();
         ui.Services.AddSingleton<OrderService>();
         ui.Services.AddSingleton<EmployeeService>();
         ui.Services.AddSingleton<EmergencyService>();
+        ui.Services.AddSingleton<DriverReportService>();
+        ui.Services.AddSingleton<HistoryService>();
+        ui.Services.AddScoped<NotificationService>();
 
         var auth = ui.Services.GetRequiredService<AuthService>();
         if (!auth.TryLogin(username, TestPassword, out var error))
