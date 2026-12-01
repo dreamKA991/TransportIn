@@ -1,4 +1,6 @@
 using Bunit;
+using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Web;
 using Microsoft.EntityFrameworkCore;
 using TransportIn.Components.Pages;
 using TransportIn.Services;
@@ -11,12 +13,12 @@ public class AdminPersistenceTests(PostgresDatabase database)
 {
     [PostgresFact]
     [Trait("Suite", "Persistence")]
-    public void VehicleForm_SavesCoreFields()
+    public async Task VehicleForm_SavesCoreFields()
     {
         using var ui = database.OpenSession("qa_fixture_admin");
-        var form = ui.RenderComponent<AdminDashboard>();
-        FillVehicle(form, "AA 7310 BP", "WVWZZZ1JZXW000101");
-        form.ClickButton("Додати авто");
+        var form = RenderAdmin(ui);
+        await FillVehicleAsync(form, "AA 7310 BP", "WVWZZZ1JZXW000101");
+        await form.ClickButtonAsync("Додати авто");
 
         using var db = database.CreateDbContext();
         var vehicle = db.Vehicles.AsNoTracking().Single(v => v.LicensePlate == "AA 7310 BP");
@@ -31,22 +33,22 @@ public class AdminPersistenceTests(PostgresDatabase database)
             ("холодильне обладнання", vehicle.HasRefrigerator));
     }
 
-    [PostgresFact]
+    [PostgresFact("додаткові поля авто не зберігаються")]
     [Trait("Suite", "Persistence")]
     [Trait("KnownGap", "true")]
-    public void VehicleForm_SavesDimensionsEquipmentScheduleAndDocuments()
+    public async Task VehicleForm_SavesDimensionsEquipmentScheduleAndDocuments()
     {
         using var ui = database.OpenSession("qa_fixture_admin");
-        var form = ui.RenderComponent<AdminDashboard>();
-        FillVehicle(form, "AA 7311 BP", "WVWZZZ1JZXW000102");
-        form.ClickButton("Документи");
-        form.Fill("CXX 123456", "AAA 654321");
-        form.Fill("12345-02123-26", "QA-INSPECT-1");
-        form.Fill("ДД.ММ.РРРР", "01.12.2030");
-        form.Fill("№ 1234/Л", "QA-LICENSE-1");
-        form.SelectWithOption("Недійсна").Change("Недійсна");
-        form.Fill("Серія/номер поліса", "QA-INSURANCE-1");
-        form.ClickButton("Додати авто");
+        var form = RenderAdmin(ui);
+        await FillVehicleAsync(form, "AA 7311 BP", "WVWZZZ1JZXW000102");
+        await form.ClickButtonAsync("Документи");
+        await form.FillAsync("CXX 123456", "AAA 654321");
+        await form.FillAsync("12345-02123-26", "QA-INSPECT-1");
+        await form.FillAsync("ДД.ММ.РРРР", "01.12.2030");
+        await form.FillAsync("№ 1234/Л", "QA-LICENSE-1");
+        await form.SelectWithOption("Недійсна").ChangeValueAsync("Недійсна");
+        await form.FillAsync("Серія/номер поліса", "QA-INSURANCE-1");
+        await form.ClickButtonAsync("Додати авто");
 
         using var db = database.CreateDbContext();
         var vehicle = db.Vehicles.AsNoTracking()
@@ -76,20 +78,23 @@ public class AdminPersistenceTests(PostgresDatabase database)
 
     [PostgresFact]
     [Trait("Suite", "Persistence")]
-    [Trait("KnownGap", "true")]
-    public void VehicleEdit_SavesTheChangePromisedByTheUi()
+    public async Task VehicleEdit_SavesTheChangePromisedByTheUi()
     {
         const string plate = "AA 7312 BP";
         new FleetService(database).AddVehicle(new TransportIn.Models.Vehicle
         {
-            BrandModel = "QA before", LicensePlate = plate, VinCode = "WVWZZZ1JZXW000103",
-            BodyType = "Тент", CapacityTons = 10, VolumeM3 = 50
+            BrandModel = "QA before",
+            LicensePlate = plate,
+            VinCode = "WVWZZZ1JZXW000103",
+            BodyType = "Тент",
+            CapacityTons = 10,
+            VolumeM3 = 50
         });
         using var ui = database.OpenSession("qa_fixture_admin");
-        var form = ui.RenderComponent<AdminDashboard>();
-        form.FindAll("tr").Single(row => row.TextContent.Contains(plate)).QuerySelector("button[title='Редагувати']")!.Click();
-        form.Fill("Volvo FH16", "QA after");
-        form.ClickButton("Зберегти зміни");
+        var form = RenderAdmin(ui);
+        await form.FindAll("tr").Single(row => row.TextContent.Contains(plate)).QuerySelector("button[title='Редагувати']")!.ClickAsync(new MouseEventArgs());
+        await form.FillAsync("Volvo FH16", "QA after");
+        await form.ClickButtonAsync("Зберегти зміни");
         Assert.Contains("оновлено", form.Markup);
 
         using var db = database.CreateDbContext();
@@ -98,12 +103,12 @@ public class AdminPersistenceTests(PostgresDatabase database)
 
     [PostgresFact]
     [Trait("Suite", "Persistence")]
-    public void EmployeeForm_SavesProfileAndHashedCredentials()
+    public async Task EmployeeForm_SavesProfileAndHashedCredentials()
     {
         using var ui = database.OpenSession("qa_fixture_admin");
-        var form = ui.RenderComponent<AdminDashboard>();
-        FillEmployee(form, "qa_staff_core", "0500000911");
-        form.ClickButton("Додати працівника");
+        var form = RenderAdmin(ui);
+        await FillEmployeeAsync(form, "qa_staff_core", "0500000911", 1);
+        await form.ClickButtonAsync("Додати працівника");
 
         using var db = database.CreateDbContext();
         var user = db.Users.AsNoTracking().Include(u => u.EmployeeNavigation)
@@ -114,6 +119,7 @@ public class AdminPersistenceTests(PostgresDatabase database)
             ("роль", employee.Role == "Водій" && user.RoleNavigation.Name == "Водій"),
             ("телефон", employee.Phone == "0500000911"),
             ("email", employee.Email == "qa_staff_core@example.test"),
+            ("адреса", employee.Address == "Хрещатик 1"),
             ("категорії посвідчення", employee.LicenseCategory == "CE"),
             ("строк медкнижки", employee.MedicalCertExpiry == "01.12.2030"),
             ("хеш пароля", user.PasswordHash != "Synthetic-QA-2026!" &&
@@ -122,22 +128,21 @@ public class AdminPersistenceTests(PostgresDatabase database)
 
     [PostgresFact]
     [Trait("Suite", "Persistence")]
-    [Trait("KnownGap", "true")]
-    public void EmployeeForm_SavesTaxIdAndEnteredDocuments()
+    public async Task EmployeeForm_SavesTaxIdAndEnteredDocuments()
     {
         using var ui = database.OpenSession("qa_fixture_admin");
-        var form = ui.RenderComponent<AdminDashboard>();
-        FillEmployee(form, "qa_staff_docs", "0500000912");
-        form.ClickButton("Додати працівника");
+        var form = RenderAdmin(ui);
+        await FillEmployeeAsync(form, "qa_staff_docs", "0500000912", 2);
+        await form.ClickButtonAsync("Додати працівника");
 
         using var db = database.CreateDbContext();
         var employee = db.Users.Include(u => u.EmployeeNavigation!).ThenInclude(e => e.EmployeeDocuments)
             .Single(u => u.Username == "qa_staff_docs").EmployeeNavigation!;
         var docs = employee.EmployeeDocuments;
         CheckSavedFields(
-            ("РНОКПП", employee.TaxId == "3012345678"),
-            ("номер ID-картки", docs.Any(d => d.DocumentNumber == "987654321")),
-            ("УНЗР", docs.Any(d => d.UniqueRecordNumber == "19900101-12345")),
+            ("РНОКПП", employee.TaxId == "3012345672"),
+            ("номер ID-картки", docs.Any(d => d.DocumentNumber == "987654322")),
+            ("УНЗР", docs.Any(d => d.UniqueRecordNumber == "19900101-12342")),
             ("тип і номер трудової", docs.Any(d => d.DocumentNumber.Contains("7654321"))),
             ("серія диплома", docs.Any(d => d.DocumentNumber.Contains("654321") || d.DocumentSeries == "ВК")),
             ("заклад освіти", docs.Any(d => d.InstitutionName == "QA Університет")),
@@ -153,21 +158,23 @@ public class AdminPersistenceTests(PostgresDatabase database)
 
     [PostgresFact]
     [Trait("Suite", "Persistence")]
-    [Trait("KnownGap", "true")]
-    public void EmployeeEdit_SavesTheChangePromisedByTheUi()
+    public async Task EmployeeEdit_SavesTheChangePromisedByTheUi()
     {
         var employee = new Employee
         {
-            FullName = "Тестенко Працівник", Role = "Водій", Phone = "0500000913",
-            LicenseCategory = "C", MedicalCertExpiry = "01.12.2030"
+            FullName = "Тестенко Працівник",
+            Role = "Водій",
+            Phone = "0500000913",
+            LicenseCategory = "C",
+            MedicalCertExpiry = "01.12.2030"
         };
         new EmployeeService(database).AddEmployee(employee);
         using var ui = database.OpenSession("qa_fixture_admin");
-        var form = ui.RenderComponent<AdminDashboard>();
-        form.FindAll("tr").Single(row => row.TextContent.Contains(employee.Phone))
-            .QuerySelector("button[title='Редагувати']")!.Click();
-        form.Fill("Іванов", "Оновлено");
-        form.ClickButton("Зберегти зміни");
+        var form = RenderAdmin(ui);
+        await form.FindAll("tr").Single(row => row.TextContent.Contains(employee.Phone))
+            .QuerySelector("button[title='Редагувати']")!.ClickAsync(new MouseEventArgs());
+        await form.FillAsync("Іванов", "Оновлено");
+        await form.ClickButtonAsync("Зберегти зміни");
         Assert.Contains("оновлено", form.Markup);
 
         using var db = database.CreateDbContext();
@@ -177,15 +184,15 @@ public class AdminPersistenceTests(PostgresDatabase database)
 
     [PostgresFact]
     [Trait("Suite", "Persistence")]
-    public void ExpertRuleForm_SavesAllFourFields()
+    public async Task ExpertRuleForm_SavesAllFourFields()
     {
         using var ui = database.OpenSession("qa_fixture_admin");
-        var form = ui.RenderComponent<AdminDashboard>();
-        form.Fill("Повітряна тривога", "QA Снігопад");
-        form.Fill("Тривога в регіоні", "QA ТЗ у дорозі");
-        form.Fill("Зупинити рух", "QA Повідомити менеджера");
-        form.SelectWithOption("Середній").Change("Середній");
-        form.ClickButton("Додати");
+        var form = RenderAdmin(ui);
+        await form.FillAsync("Повітряна тривога", "QA Снігопад");
+        await form.FillAsync("Тривога в регіоні", "QA ТЗ у дорозі");
+        await form.FillAsync("Зупинити рух", "QA Повідомити менеджера");
+        await form.SelectWithOption("Середній").ChangeValueAsync("Середній");
+        await form.ClickButtonAsync("Додати");
 
         using var db = database.CreateDbContext();
         var rule = db.ExpertRules.Single(r => r.ThreatType == "QA Снігопад");
@@ -197,75 +204,86 @@ public class AdminPersistenceTests(PostgresDatabase database)
 
     [PostgresFact]
     [Trait("Suite", "Persistence")]
-    [Trait("KnownGap", "true")]
-    public void RoadEventForm_SavesAddressAndEventType()
+    public async Task RoadEventForm_SavesAddressAndEventType()
     {
         using var ui = database.OpenSession("qa_fixture_admin");
-        var form = ui.RenderComponent<AdminDashboard>();
-        form.SelectWithOption("Ремонт дороги").Change("Ремонт дороги");
-        form.Field("Місце (напр. вул. Хрещатик, 1)").Input("QA Вулиця 103");
-        form.ClickButton("Додати подію");
-        Assert.Contains("QA Вулиця 103", form.Markup);
+        var form = RenderAdmin(ui);
+        await form.SelectWithOption("Ремонт дороги").ChangeValueAsync("Ремонт дороги");
+        await form.Field("Місце події").InputAsync(new ChangeEventArgs { Value = "QA Вулиця 103" });
+        await form.ClickButtonAsync("Додати подію");
+        form.WaitForAssertion(() => Assert.Contains("QA Вулиця 103", form.Markup));
 
         using var db = database.CreateDbContext();
         CheckSavedFields(("адреса і тип дорожньої події", db.RoadEvents
             .Any(e => e.Address == "QA Вулиця 103" && e.EventType == "Ремонт дороги")));
     }
 
-    private static void FillVehicle(IRenderedFragment form, string plate, string vin)
+    private static IRenderedComponent<AdminDashboard> RenderAdmin(TestContext ui)
     {
-        form.Fill("Volvo FH16", "QA Volvo");
-        form.Fill("AA 1234 BP", plate);
-        form.Fill("1YVBR12E34567890X", vin);
-        form.SelectWithOption("Ізотерм").Change("Ізотерм");
-        form.SelectWithOption(PostgresDatabase.DriverName).Change(PostgresDatabase.DriverName);
-        form.SelectWithOption("Вечірній").Change("Вечірній");
-        form.ClickButton("Габарити та маси");
-        form.Fill("13.6", "12.5");
-        form.Fill("2.55", "2.5");
-        form.Fill("4.0", "3.9");
-        form.Fill("13.62", "12.1");
-        form.Fill("2.48", "2.4");
-        form.Fill("2.70", "2.6");
-        form.Fill("22", "15.5");
-        form.Fill("86", "81");
-        form.Fill("7500", "7100");
-        form.Fill("40000", "38000");
-        form.FindAll("input[type=checkbox]")[0].Change(true);
-        form.FindAll("input[type=checkbox]")[1].Change(true);
+        var form = ui.RenderComponent<AdminDashboard>();
+        form.WaitForAssertion(() =>
+            Assert.Contains(form.FindAll(".road-event-row"),
+                row => row.TextContent.Contains(PostgresDatabase.InitialRoadEventAddress)), TimeSpan.FromSeconds(5));
+        return form;
     }
 
-    private static void FillEmployee(IRenderedFragment form, string login, string phone)
+    private static async Task FillVehicleAsync(IRenderedFragment form, string plate, string vin)
     {
-        form.Fill("Іванов", "Тестенко");
-        form.Fill("Іван", "Олена");
-        form.Fill("Іванович", "QA");
-        form.SelectWithOption("Водій").Change("Водій");
-        form.Fill("ivanov_i", login);
-        form.Fill("••••••", "Synthetic-QA-2026!");
-        form.Fill("0501234567", phone);
-        form.Fill("name@gmail.com", $"{login}@example.test");
-        form.ClickButton("Паспорт і податки");
-        form.SelectWithOption("ID-картка").Change("ID-картка");
-        form.Fill("АН 123456 або 123456789", "987654321");
-        form.Fill("19900101-12345", "19900101-12345");
-        form.Fill("3012345678", "3012345678");
-        form.ClickButton("Трудова / навчання");
-        form.SelectWithOption("Електронна").Change("Електронна");
-        form.Fill("БТ 7654321", "БТ 7654321");
-        form.Fill("ВК 123456", "ВК 654321");
-        form.Fill("КНУТЕУ", "QA Університет");
-        form.Fill("2020", "2021");
-        form.ClickButton("Медичні / водійські");
-        form.Fill("1234", "QA-MED-01");
-        form.Fill("ДД.ММ.РРРР", "01.12.2030");
-        form.Fill("ABC 123456", "AAA 654322");
-        form.Fill("C, CE", "CE");
-        form.Fill("ДД.ММ.РРРР", "01.12.2031", 1);
-        form.ClickButton("Військові");
-        form.Fill("ВО 123456", "ВО 654323");
-        form.Fill("837", "837");
-        form.Fill("Солдат", "Солдат");
+        await form.FillAsync("Volvo FH16", "QA Volvo");
+        await form.FillAsync("AA 1234 BP", plate);
+        await form.FillAsync("1YVBR12E34567890X", vin);
+        await form.SelectWithOption("Ізотерм").ChangeValueAsync("Ізотерм");
+        await form.SelectWithOption(PostgresDatabase.DriverName).ChangeValueAsync(PostgresDatabase.DriverName);
+        await form.SelectWithOption("Вечірній").ChangeValueAsync("Вечірній");
+        await form.ClickButtonAsync("Габарити та маси");
+        await form.FillAsync("13.6", "12.5");
+        await form.FillAsync("2.55", "2.5");
+        await form.FillAsync("4.0", "3.9");
+        await form.FillAsync("13.62", "12.1");
+        await form.FillAsync("2.48", "2.4");
+        await form.FillAsync("2.70", "2.6");
+        await form.FillAsync("22", "15.5");
+        await form.FillAsync("86", "81");
+        await form.FillAsync("7500", "7100");
+        await form.FillAsync("40000", "38000");
+        await form.FindAll("label.form-check-modern").Single(label => label.TextContent.Contains("холодильного обладнання"))
+            .QuerySelector("input")!.ChangeValueAsync(true);
+        await form.FindAll("label.form-check-modern").Single(label => label.TextContent.Contains("Ремені кріплення"))
+            .QuerySelector("input")!.ChangeValueAsync(true);
+    }
+
+    private static async Task FillEmployeeAsync(IRenderedFragment form, string login, string phone, int sample)
+    {
+        await form.FillAsync("Іванов", "Тестенко");
+        await form.FillAsync("Іван", "Олена");
+        await form.FillAsync("Іванович", "QA");
+        await form.SelectWithOption("Водій").ChangeValueAsync("Водій");
+        await form.FillAsync("ivanov_i", login);
+        await form.FillAsync("••••••", "Synthetic-QA-2026!");
+        await form.FillAsync("0501234567", phone);
+        await form.FillAsync("name@gmail.com", $"{login}@example.test");
+        await form.FillAsync("Хрещатик 1", $"Хрещатик {sample}");
+        await form.ClickButtonAsync("Паспорт і податки");
+        await form.SelectWithOption("ID-картка").ChangeValueAsync("ID-картка");
+        await form.FillAsync("АН 123456 або 123456789", $"98765432{sample}");
+        await form.FillAsync("19900101-12345", $"19900101-1234{sample}");
+        await form.FillAsync("3012345678", $"301234567{sample}");
+        await form.ClickButtonAsync("Трудова / навчання");
+        await form.SelectWithOption("Електронна").ChangeValueAsync("Електронна");
+        await form.FillAsync("БТ 7654321", "БТ 7654321");
+        await form.FillAsync("ВК 123456", "ВК 654321");
+        await form.FillAsync("КНУТЕУ", "QA Університет");
+        await form.FillAsync("2020", "2021");
+        await form.ClickButtonAsync("Медичні / водійські");
+        await form.FillAsync("1234", "QA-MED-01");
+        await form.FillAsync("ДД.ММ.РРРР", "01.12.2030");
+        await form.FillAsync("ABC 123456", $"AAA 65432{sample}");
+        await form.FillAsync("C, CE", "CE");
+        await form.FillAsync("ДД.ММ.РРРР", "01.12.2031", 1);
+        await form.ClickButtonAsync("Військові");
+        await form.FillAsync("ВО 123456", "ВО 654323");
+        await form.FillAsync("837", "837");
+        await form.FillAsync("Солдат", "Солдат");
     }
 }
 

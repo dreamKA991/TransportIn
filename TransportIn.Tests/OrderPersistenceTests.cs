@@ -60,13 +60,14 @@ public class OrderPersistenceTests(PostgresDatabase database)
         SelectOrderTab(form, "1.");
         form.Fill("company@gmail.com", "invalid");
         form.ClickButton("Створити замовлення");
-        Assert.NotEmpty(form.FindAll(".invalid-feedback-modern"));
+        Assert.Contains(form.FindAll(".invalid-feedback-modern"),
+            feedback => feedback.TextContent.Contains("Невірний формат email", StringComparison.Ordinal));
 
         using var db = database.CreateDbContext();
         Assert.False(db.Orders.Any(o => o.CustomerCompany == "QA Невірний email"));
     }
 
-    [PostgresFact]
+    [PostgresFact("замовлення з нульовою кількістю вантажу зберігається")]
     [Trait("Suite", "Persistence")]
     [Trait("KnownGap", "true")]
     public void ManagerOrderForm_RejectsZeroQuantity()
@@ -74,7 +75,7 @@ public class OrderPersistenceTests(PostgresDatabase database)
         AssertInvalidOrderIsNotSaved("QA Нульова кількість", "0", "-12", "-4");
     }
 
-    [PostgresFact]
+    [PostgresFact("форма не показує помилку перевернутого діапазону температур")]
     [Trait("Suite", "Persistence")]
     [Trait("KnownGap", "true")]
     public void ManagerOrderForm_RejectsInvertedTemperatureRange()
@@ -100,7 +101,7 @@ public class OrderPersistenceTests(PostgresDatabase database)
             ("контакт", order.CustomerName == "QA Оновлений контакт"));
     }
 
-    [PostgresFact]
+    [PostgresFact("редагування замовлення стирає дані прибуття")]
     [Trait("Suite", "Persistence")]
     [Trait("KnownGap", "true")]
     public void OrderServiceUpdate_ContactChangeDoesNotEraseDriverArrival()
@@ -109,6 +110,10 @@ public class OrderPersistenceTests(PostgresDatabase database)
         var orders = new OrderService(database);
         var point = orders.GetPointProgress(draft.Id)[0];
         Assert.True(orders.SetPointStatus(point.Id, "Прибув"));
+        DateTime? arrival;
+        using (var before = database.CreateDbContext())
+            arrival = before.OrderPoints.Single(p => p.Id == point.Id).ActualArrival;
+        Assert.NotNull(arrival);
 
         draft.CustomerName = "QA Новий контакт";
         draft.Status = "В роботі";
@@ -116,8 +121,11 @@ public class OrderPersistenceTests(PostgresDatabase database)
 
         using var db = database.CreateDbContext();
         var saved = db.OrderPoints.Single(p => p.OrderId == draft.Id && p.SequenceNumber == 1);
-        CheckSavedFields(("статус прибуття", saved.Status == "Прибув"),
-            ("дата фактичного прибуття", saved.ActualArrival.HasValue));
+        CheckSavedFields(
+            ("новий контакт", db.Orders.Single(o => o.Id == draft.Id).CustomerName == draft.CustomerName),
+            ("ідентифікатор пункту", saved.Id == point.Id),
+            ("статус прибуття", saved.Status == "Прибув"),
+            ("початковий час прибуття", saved.ActualArrival == arrival));
     }
 
     [PostgresFact]
@@ -142,7 +150,6 @@ public class OrderPersistenceTests(PostgresDatabase database)
 
     [PostgresFact]
     [Trait("Suite", "Persistence")]
-    [Trait("KnownGap", "true")]
     public void HistoryPage_ShowsAnOrderSavedInPostgres()
     {
         var draft = CreateOrder(database, "QA Запис з PostgreSQL для історії");
@@ -156,8 +163,11 @@ public class OrderPersistenceTests(PostgresDatabase database)
     {
         var draft = new OrderDraft
         {
-            CustomerCompany = company, CustomerName = "Тестова Особа", CustomerPhone = "0500000914",
-            CustomerEmail = "order@example.test", Status = "Нове",
+            CustomerCompany = company,
+            CustomerName = "Тестова Особа",
+            CustomerPhone = "0500000914",
+            CustomerEmail = "order@example.test",
+            Status = "Нове",
             Cargos = [new() { Name = "QA Вантаж", WeightTons = 2, VolumeM3 = 5, Quantity = 2 }],
             Points =
             [
@@ -179,7 +189,7 @@ public class OrderPersistenceTests(PostgresDatabase database)
         using var db = database.CreateDbContext();
         Assert.False(db.Orders.Any(o => o.CustomerCompany == company),
             $"Замовлення «{company}» збережено з некоректними значеннями.");
-        Assert.Null(error);
+        Assert.True(error is null, $"Форма має показати помилку валідації без винятку. Отримано: {error}");
         Assert.NotEmpty(form.FindAll(".invalid-feedback-modern"));
     }
 
